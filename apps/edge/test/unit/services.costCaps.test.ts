@@ -109,3 +109,66 @@ describe('blockService.countBlocked', () => {
     expect(await blockService.countBlocked('r')).toBe(2);
   });
 });
+
+describe('persistenceService result records', () => {
+  const ratings = {
+    white: { ratingBefore: 1200, ratingAfter: 1184 },
+    black: { ratingBefore: 1200, ratingAfter: 1216 },
+  };
+
+  it('records a rated result and the same replay for both players with their own rating changes', async () => {
+    const move = { from: 'e2', to: 'e4', piece: { type: 'pawn', color: 'white' } };
+    await persistenceService.persistGameResult({
+      session: session({ state: JSON.stringify({ moveHistory: [{ ...move, transient: true }] }) }),
+      result: 'black_wins',
+      reason: 'resign',
+      rated: true,
+      ...ratings,
+    });
+
+    const common = {
+      game_type: 'chess', result: 'black', end_reason: 'resign', mode: 'rated',
+    };
+    expect(fake.tables.games).toHaveLength(2);
+    expect(fake.tables.games).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        ...common, user_id: 'w', player_color: 'white', opponent: 'Black',
+        rating_before: 1200, rating_after: 1184,
+      }),
+      expect.objectContaining({
+        ...common, user_id: 'b', player_color: 'black', opponent: 'White',
+        rating_before: 1200, rating_after: 1216,
+      }),
+    ]));
+    for (const game of fake.tables.games) {
+      expect(game.moves).toEqual([move]);
+    }
+    expect(fake.tables.user_ratings).toHaveLength(2);
+    expect(fake.tables.user_ratings).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        user_id: 'w', game_type: 'chess', rating: 1184, peak_rating: 1200, games_played: 1, wins: 0, losses: 1, draws: 0,
+      }),
+      expect.objectContaining({
+        user_id: 'b', game_type: 'chess', rating: 1216, peak_rating: 1216, games_played: 1, wins: 1, losses: 0, draws: 0,
+      }),
+    ]));
+  });
+
+  it('preserves a casual draw for both players when saved state is unreadable, without changing ratings', async () => {
+    await persistenceService.persistGameResult({
+      session: session({ state: 'unreadable saved state' }),
+      result: 'draw',
+      reason: 'draw_agreement',
+      rated: false,
+      ...ratings,
+    });
+
+    expect(fake.tables.user_ratings).toEqual([]);
+    expect(fake.tables.games.map((game) => game.user_id).sort()).toEqual(['b', 'w']);
+    for (const game of fake.tables.games) {
+      expect(game).toMatchObject({ result: 'draw', mode: 'casual', moves: [] });
+      expect(game).not.toHaveProperty('rating_before');
+      expect(game).not.toHaveProperty('rating_after');
+    }
+  });
+});
