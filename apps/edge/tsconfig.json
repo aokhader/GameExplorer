@@ -1,0 +1,21 @@
+{
+  // The Worker, its Durable Objects and the `workers` tests, against the Workers
+  // runtime types (worker-configuration.d.ts, from `pnpm cf-typegen`). No Node
+  // types: nothing here runs on Node. The `unit` tests have tsconfig.unit.json.
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "ES2022",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2023"],
+    "types": ["@cloudflare/vitest-plugin/types"],
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "forceConsistentCasingInFileNames": true,
+    // Deep paths into shared's source, the same mapping as wrangler's `alias`
+    // and vitest.config.ts. Never the bare barrel.
+    "paths": { "@gameexplorer/shared/*": ["../../packages/shared/src/*"] }
+  },
+  "include": ["worker-configuration.d.ts", "src/**/*.ts", "test/workers/**/*.ts"]
+}

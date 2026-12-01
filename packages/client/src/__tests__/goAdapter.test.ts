@@ -62,22 +62,30 @@ describe('makeGoAdapter — the chosen ruleset', () => {
 describe('makeGoAdapter — how the search runs', () => {
   // Mobile hands in its own gap between slices: React Native's zero-delay timers
   // wait for a frame, and the search's time ceiling counts the wait.
+  //
+  // The first hand-back is all this needs to see, so the yield cancels the
+  // search there and the search gives up at its next slice. Run to the end, the
+  // two full-strength searches took about 3 s here and timed out at 5 s on a busy
+  // CI runner.
   it('gives the thread back through the host’s yield, for the bot and the hint', async () => {
     let yields = 0;
+    let signal = { aborted: false };
     const adapter = makeGoAdapter({}, {
       yieldToHost: () => {
         yields++;
+        signal.aborted = true;
         return new Promise<void>((resolve) => setTimeout(resolve, 0));
       },
     });
     const state = adapter.newGame();
 
     // 2000 is the one tier with no random-move share, so it always searches.
-    await adapter.getBotMove(state, 2000);
+    await expect(adapter.getBotMove(state, 2000, signal)).rejects.toMatchObject({ name: 'AbortError' });
     expect(yields).toBeGreaterThan(0);
 
     const afterBot = yields;
-    await adapter.getHintMove!(state, 2000);
+    signal = { aborted: false };
+    await expect(adapter.getHintMove!(state, 2000, signal)).rejects.toMatchObject({ name: 'AbortError' });
     expect(yields).toBeGreaterThan(afterBot);
   });
 

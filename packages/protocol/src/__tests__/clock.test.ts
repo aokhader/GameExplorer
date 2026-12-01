@@ -190,3 +190,29 @@ describe('time controls', () => {
     }
   });
 });
+
+describe('clock pause and resume', () => {
+  it('keeps the time already spent and excludes the paused interval from the new deadline', () => {
+    const running = start(init(blitz, 'black', T0), T0);
+    const paused = pause(running, T0 + 5_000);
+    const resumedAt = T0 + 60_000;
+    const resumed = start(paused, resumedAt);
+
+    expect(snapshot(resumed, resumedAt)).toEqual({
+      white_ms: 180_000, black_ms: 175_000, active_color: 'black',
+    });
+    expect(flagDeadline(resumed)).toBe(resumedAt + 175_000);
+    const moved = deductAndSwitch(resumed, 'white', resumedAt + 1_000);
+    expect(moved.flagged).toBe(false);
+    expect(moved.clocks).toEqual({ white_ms: 180_000, black_ms: 176_000, active_color: 'white' });
+  });
+
+  it('does not reset a per-move timer when the move arrives exactly at its deadline', () => {
+    const running = start(init(moveTimer, 'black', T0), T0);
+    const result = deductAndSwitch(running, 'black', T0 + 30_000);
+
+    expect(result.flagged).toBe(true);
+    expect(result.clocks).toEqual({ white_ms: 30_000, black_ms: 0, active_color: 'black' });
+    expect(flagDeadline(result.state)).toBeNull();
+  });
+});

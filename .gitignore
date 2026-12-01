@@ -76,4 +76,11 @@ GoogleService-Info.plist
 *service-account*.json
 secrets.json
 apps/mobile/gameexplorergstoreoauth.json
+# Wrangler's local secrets (.dev.vars, .dev.vars.<env>) and its local state:
+# Miniflare's Durable Object storage, caches, and `wrangler dev` temp files.
+.dev.vars*
+!.dev.vars.example
+.wrangler/
+# The edge end-to-end tests' account credentials (edge migration plan, Phase 6).
+.e2e.local
 .claude/worktrees/
