@@ -190,6 +190,25 @@ describe('authService.loginWithIdentifier', () => {
     expect(result).toEqual({ ok: false, reason: 'unavailable' });
   });
 
+  it('reports unavailable (not invalid) for a username when the secret key is missing', async () => {
+    const noAdmin = createAuthService({ admin: () => null, anon: () => anon, log: { error: vi.fn() } });
+    state.passwords['aziz@example.com'] = 'hunter2';
+
+    expect(await noAdmin.loginWithIdentifier('aziz', 'hunter2')).toEqual({ ok: false, reason: 'unavailable' });
+    expect(state.signInCalls).toEqual([]);
+    // Email sign-in needs only the anon key, so it still works.
+    expect((await noAdmin.loginWithIdentifier('aziz@example.com', 'hunter2')).ok).toBe(true);
+  });
+
+  it('reports unavailable when the username lookup itself fails', async () => {
+    state.profilesError = { message: 'connection refused' };
+
+    const result = await authService.loginWithIdentifier('aziz', 'hunter2');
+
+    expect(result).toEqual({ ok: false, reason: 'unavailable' });
+    expect(state.signInCalls).toEqual([]);
+  });
+
   it('does not sign in when the profile has no matching auth user', async () => {
     state.profiles = [{ id: 'orphan' }]; // profile row with no auth.users row
 

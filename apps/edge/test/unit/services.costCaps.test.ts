@@ -9,7 +9,7 @@ import { createSupabaseFake } from '../helpers/supabase-fake';
 const fake = createSupabaseFake();
 const log = { error: vi.fn() };
 const persistenceService = createPersistenceService({ client: () => fake.admin, log });
-const blockService = createBlockService({ client: () => fake.admin, log });
+const blockService = createBlockService({ client: () => fake.admin });
 
 beforeEach(() => fake.reset());
 
@@ -170,5 +170,40 @@ describe('persistenceService result records', () => {
       expect(game).not.toHaveProperty('rating_before');
       expect(game).not.toHaveProperty('rating_after');
     }
+  });
+});
+
+describe('persistenceService.upsertRating', () => {
+  const existing = {
+    user_id: 'p1',
+    game_type: 'chess',
+    rating: 1400,
+    games_played: 40,
+    wins: 25,
+    losses: 12,
+    draws: 3,
+    peak_rating: 1500,
+    updated_at: '2026-11-01T00:00:00Z',
+  };
+
+  it('counts on from the stored row', async () => {
+    fake.tables.user_ratings.push({ ...existing });
+    await persistenceService.upsertRating('p1', 'chess', 1416, 'win');
+    expect(fake.tables.user_ratings).toEqual([
+      expect.objectContaining({ rating: 1416, games_played: 41, wins: 26, peak_rating: 1500 }),
+    ]);
+  });
+
+  it('starts from the defaults only when there is no row yet', async () => {
+    await persistenceService.upsertRating('p1', 'chess', 1216, 'win');
+    expect(fake.tables.user_ratings).toEqual([expect.objectContaining({ games_played: 1, wins: 1 })]);
+  });
+
+  it('writes nothing when the read fails, rather than resetting the counters', async () => {
+    fake.tables.user_ratings.push({ ...existing });
+    fake.failOn('user_ratings', 'select');
+    await persistenceService.upsertRating('p1', 'chess', 1416, 'win');
+    expect(fake.tables.user_ratings).toEqual([existing]);
+    expect(log.error).toHaveBeenCalledWith(expect.stringContaining('Failed to read rating'), expect.anything());
   });
 });

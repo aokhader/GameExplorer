@@ -32,20 +32,28 @@ export interface AuthServiceOptions {
   log: Pick<Logger, 'error'>;
 }
 
+/** A username resolved to its account's email, or why it could not be. */
+type Resolved = { email: string } | { refused: 'invalid' | 'unavailable' };
+
 export function createAuthService({ admin: getAdmin, anon: getAnon, log }: AuthServiceOptions) {
   /**
-   * Resolve a username to its account email, or null if that can't be done
-   * unambiguously. Returns null rather than throwing — the caller collapses every
-   * failure into the same generic error so this can't be used as an oracle.
+   * Resolve a username to its account email. `invalid` when no single account
+   * has it, which the caller reports exactly like a wrong password, so this
+   * can't be used as an oracle. `unavailable` when the server cannot look
+   * names up at all, which is a 503: a missing dependency is not a bad
+   * credential.
    */
-  async function emailForUsername(username: string): Promise<string | null> {
+  async function emailForUsername(username: string): Promise<Resolved> {
     const admin = getAdmin();
-    if (!admin) return null;
+    if (!admin) {
+      log.error('Username login attempted but SUPABASE_SECRET_KEY is not configured');
+      return { refused: 'unavailable' };
+    }
 
     // No stored username can break the profiles_username_format CHECK, so a
     // name that does cannot belong to anyone — skip the lookup. Grammar only:
     // a reserved-but-grandfathered name must still be able to sign in.
-    if (!USERNAME_PATTERN.test(username)) return null;
+    if (!USERNAME_PATTERN.test(username)) return { refused: 'invalid' };
 
     // At most two rows: usernames are unique case-insensitively
     // (profiles_username_lower_key, wave 1b), but refusing an ambiguous match
@@ -58,19 +66,23 @@ export function createAuthService({ admin: getAdmin, anon: getAnon, log }: AuthS
     const { data, error } = await profileIdsForUsername(admin, username);
 
     if (error) {
+      // Every well-formed name reaches this lookup, taken or not, so its failing
+      // says nothing about whether the account exists.
       log.error(`Username lookup failed: ${error.message}`);
-      return null;
+      return { refused: 'unavailable' };
     }
-    if (!data || data.length !== 1) return null;
+    if (!data || data.length !== 1) return { refused: 'invalid' };
 
     const { data: userData, error: userError } = await admin.auth.admin.getUserById(data[0].id);
     if (userError || !userData.user?.email) {
       // A profile with no matching auth user means the two tables have drifted.
+      // Still `invalid`, even for an error: only a name that exists gets this
+      // far, so a 503 here would tell the caller that it does.
       if (userError) log.error(`getUserById failed during username login: ${userError.message}`);
-      return null;
+      return { refused: 'invalid' };
     }
 
-    return userData.user.email;
+    return { email: userData.user.email };
   }
 
   return {
@@ -86,9 +98,13 @@ export function createAuthService({ admin: getAdmin, anon: getAnon, log }: AuthS
         return { ok: false, reason: 'unavailable' };
       }
 
-      const email = looksLikeEmail(identifier) ? identifier : await emailForUsername(identifier);
-
-      if (!email) return { ok: false, reason: 'invalid' };
+      // Email sign-in needs only the anon key; the secret key is for usernames.
+      let email = identifier;
+      if (!looksLikeEmail(identifier)) {
+        const resolved = await emailForUsername(identifier);
+        if ('refused' in resolved) return { ok: false, reason: resolved.refused };
+        email = resolved.email;
+      }
 
       const { data, error } = await anon.auth.signInWithPassword({ email, password });
 

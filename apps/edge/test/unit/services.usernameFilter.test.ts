@@ -38,6 +38,14 @@ let onQuery: ((ops: Op[]) => void) | null;
 let clock: number;
 let log: { info: ReturnType<typeof vi.fn>; warn: ReturnType<typeof vi.fn> };
 
+/** The poll's keyset filter, `created_at.gt."T",and(created_at.eq."T",id.gt.ID)`, and nothing else. */
+function keysetAfter(expr: string): (r: Row) => boolean {
+  const m = /^created_at\.gt\."([^"]+)",and\(created_at\.eq\."\1",id\.gt\.([^)]+)\)$/.exec(expr);
+  if (!m) throw new Error(`fake: unexpected or() filter ${expr}`);
+  const at = Date.parse(m[1]);
+  return (r) => Date.parse(r.created_at) > at || (Date.parse(r.created_at) === at && r.id > m[2]);
+}
+
 function run(ops: Op[], head: boolean) {
   if (failQueries) return { data: null, count: null, error: { message: 'connection refused' } };
   if (head) return { data: null, count: rows.length, error: null };
@@ -50,6 +58,7 @@ function run(ops: Op[], head: boolean) {
     if (name === 'gte') {
       result = result.filter((r) => Date.parse(r.created_at) >= Date.parse(args[1] as string));
     }
+    if (name === 'or') result = result.filter(keysetAfter(args[0] as string));
     if (name === 'order') {
       const opts = args[1] as { ascending?: boolean } | undefined;
       orders.push({ column: args[0] as keyof Row, ascending: opts?.ascending ?? true });
@@ -84,6 +93,7 @@ function fakeClient(): FilterClient {
           range: record('range'),
           gt: record('gt'),
           gte: record('gte'),
+          or: record('or'),
           then(resolve: (r: unknown) => unknown, reject: (e: unknown) => unknown) {
             onQuery?.(ops);
             return Promise.resolve(run(ops, !!opts?.head)).then(resolve, reject);
@@ -112,7 +122,7 @@ function makeFilter(enabled = true): UsernameFilter {
 
 /** Queries that read pages of names (not the count or the high-water read). */
 const pageReads = () => queries.filter((ops) => ops[0][1] === 'id, username');
-const pollReads = () => queries.filter((ops) => ops[0][1] === 'username, created_at');
+const pollReads = () => queries.filter((ops) => ops[0][1] === 'id, username, created_at');
 
 beforeEach(() => {
   rows = [row(1, 'Bob'), row(2, 'alice')];
@@ -197,6 +207,39 @@ describe('staying fresh', () => {
 
     const gte = pollReads()[0].find(([name]) => name === 'gte');
     expect(gte).toEqual(['gte', 'created_at', iso(T0 - 60_000 - FILTER_POLL_OVERLAP_MS)]);
+  });
+
+  it('pages a poll by (created_at, id), so an account deleted mid-poll skips no one', async () => {
+    const filter = makeFilter();
+    await filter.tick();
+
+    clock += FILTER_POLL_MS;
+    const fresh = Array.from({ length: FILTER_PAGE_SIZE + 2 }, (_, i) =>
+      row(100 + i, `newcomer_${i}`, clock - 10_000 + i),
+    );
+    rows.push(...fresh);
+    // Between the first page and the second, an account from the first page
+    // goes. An offset would now step past the first row of the second page.
+    onQuery = (ops) => {
+      if (ops.some(([name]) => name === 'or')) rows = rows.filter((r) => r !== fresh[0]);
+    };
+    await filter.tick();
+
+    expect(pollReads()).toHaveLength(2);
+    expect(fresh.slice(1).every((r) => filter.check(r.username) === 'maybe-taken')).toBe(true);
+  });
+
+  it('pages through a batch that shares one created_at, breaking the tie by id', async () => {
+    const filter = makeFilter();
+    await filter.tick();
+
+    clock += FILTER_POLL_MS;
+    const batch = Array.from({ length: 2 * FILTER_PAGE_SIZE + 1 }, (_, i) => row(100 + i, `batch_${i}`, clock - 1_000));
+    rows.push(...batch);
+    await filter.tick();
+
+    expect(pollReads()).toHaveLength(3);
+    expect(batch.every((r) => filter.check(r.username) === 'maybe-taken')).toBe(true);
   });
 
   it('learns a claim at once, which no poll could see', async () => {
@@ -403,6 +446,25 @@ describe('carrying the filter across an eviction', () => {
     expect(filter.revision).toBe(r1);
     filter.add('Brand_New');
     expect(filter.revision).toBeGreaterThan(r1);
+  });
+
+  it('a name a poll learned is saved even when a later page of that poll fails', async () => {
+    const filter = makeFilter();
+    await filter.tick();
+
+    // The first page brings new names; the second page fails. The names are in
+    // the filter, so the next save must include them: a retried poll may add
+    // no new bits and leave the high-water mark where it is.
+    clock += FILTER_POLL_MS;
+    rows.push(...Array.from({ length: FILTER_PAGE_SIZE + 1 }, (_, i) => row(100 + i, `player_${i}`, clock - 1_000)));
+    onQuery = (ops) => {
+      if (ops.some(([name]) => name === 'or')) failQueries = true;
+    };
+    const before = filter.revision;
+    await filter.tick();
+
+    expect(filter.check('player_0')).toBe('maybe-taken');
+    expect(filter.revision).toBeGreaterThan(before);
   });
 });
 

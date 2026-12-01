@@ -39,9 +39,10 @@ export function createAccountService({ client, log }: AccountServiceOptions) {
     async deleteAccount(userId: string): Promise<DeleteAccountResult> {
       const admin = client();
       if (!admin) {
-        // Unlike block/report (which silently no-op without the admin key),
-        // deletion is a compliance action and must fail loudly so the caller
-        // can surface an error and the user can retry.
+        // A compliance action: it fails loudly (a 503, like every other route
+        // without the key) so the caller can surface an error and the user can
+        // retry. A result rather than a throw, so the route lifts its
+        // revocation first.
         log.error(`Account deletion requested for ${userId} but SUPABASE_SECRET_KEY is not configured`);
         return { ok: false, reason: 'unavailable' };
       }

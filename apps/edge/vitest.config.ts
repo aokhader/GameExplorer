@@ -56,6 +56,11 @@ export default defineConfig(async () => {
             // ("Cannot read properties of undefined (reading 'DataSet')").
             // Pre-bundling it to ESM is what wrangler's esbuild does anyway.
             deps: { optimizer: { ssr: { enabled: true, include: ['obscenity'] } } },
+            // The first request loads the Worker into workerd, and whichever test
+            // sends it pays for that: 1.3 s here, past the 5 s default on a
+            // GitHub runner (PR #18). Every other test takes well under 200 ms.
+            testTimeout: 20_000,
+            hookTimeout: 20_000,
           },
         },
       ],

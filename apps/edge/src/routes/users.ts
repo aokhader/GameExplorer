@@ -18,6 +18,9 @@ import { validBody, validParams, validate } from '../http/validate';
 // shapes the schemas guarantee, not hopes about the client.
 type Input<K extends keyof typeof S> = z.infer<(typeof S)[K]>;
 
+/** Tries a failed account deletion makes to lift its revocation. */
+export const LIFT_ATTEMPTS = 3;
+
 export function userRoutes(): Hono<AppEnv> {
   const router = new Hono<AppEnv>();
 
@@ -178,8 +181,9 @@ export function userRoutes(): Hono<AppEnv> {
     // From here the account's tokens are refused everywhere, so nothing can
     // queue, start a game or write while its rows go. If the revocation cannot
     // be recorded, nothing is deleted (a 503). Lifted again if the deletion
-    // fails, so the user can retry (GX-16).
-    await sessions.revoke(userId);
+    // fails, so the user can retry (GX-16). Only this request's revocation is
+    // lifted: an overlapping deletion of the same account keeps its own.
+    const revocation = await sessions.revoke(userId);
     try {
       await presence.end(userId);
     } catch (err) {
@@ -189,10 +193,22 @@ export function userRoutes(): Hono<AppEnv> {
 
     const result = await accounts.deleteAccount(userId);
     if (result.ok) return c.json({ ok: true });
-    try {
-      await sessions.lift(userId);
-    } catch (err) {
-      log.error(`Account deletion for ${userId} failed and its revocation could not be lifted:`, err);
+    // A lift that never lands leaves the user signed out of everything, unable
+    // even to retry the deletion, until the revocation expires a day later. So
+    // a failure that may be passing is tried again, right away and a few times.
+    for (let attempt = 1; attempt <= LIFT_ATTEMPTS; attempt++) {
+      try {
+        await sessions.lift(userId, revocation);
+        break;
+      } catch (err) {
+        if (attempt === LIFT_ATTEMPTS) {
+          log.error(
+            `Account deletion for ${userId} failed and its revocation could not be lifted ` +
+              `(${LIFT_ATTEMPTS} attempts); the account stays signed out until it expires:`,
+            err,
+          );
+        }
+      }
     }
     if (result.reason === 'unavailable') {
       return c.json({ error: 'Account deletion is temporarily unavailable' }, 503);

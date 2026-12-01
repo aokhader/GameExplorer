@@ -46,6 +46,9 @@ export async function createHarness(overrides: (base: Deps) => Partial<Deps> = (
   const signer = await createSigner();
   const supabase = createSupabaseFake();
   const revoked = new Set<string>();
+  /** Revocation id → user, for the session fake's `lift`. */
+  const revocations = new Map<string, string>();
+  let revocationCount = 0;
   const limiterHits: Harness['limiterHits'] = [];
   const windows = new Map<string, RateWindow | null>();
   const log = silentLogger();
@@ -76,11 +79,17 @@ export async function createHarness(overrides: (base: Deps) => Partial<Deps> = (
     },
     sessions: {
       isRevoked: async (userId) => revoked.has(userId),
+      // Like PlayerSession: one id per revocation, and a lift undoes only its own.
       revoke: async (userId) => {
+        const id = `revocation-${++revocationCount}`;
+        revocations.set(id, userId);
         revoked.add(userId);
+        return id;
       },
-      lift: async (userId) => {
-        revoked.delete(userId);
+      lift: async (userId, id) => {
+        if (revocations.get(id) !== userId) return;
+        revocations.delete(id);
+        if (![...revocations.values()].includes(userId)) revoked.delete(userId);
       },
     },
     usernames: {
@@ -89,7 +98,7 @@ export async function createHarness(overrides: (base: Deps) => Partial<Deps> = (
     },
     auth: createAuthService({ admin, anon: () => supabase.anon, log }),
     friends: createFriendsService({ client: admin }),
-    blocks: createBlockService({ client: admin, log }),
+    blocks: createBlockService({ client: admin }),
     accounts: createAccountService({ client: admin, log }),
     games: noGames,
     presence: noPresence,

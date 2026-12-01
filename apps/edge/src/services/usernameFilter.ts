@@ -178,26 +178,41 @@ export function createUsernameFilter(options: UsernameFilterOptions) {
   async function poll(admin: FilterClient, current: BloomFilter): Promise<void> {
     const since = highWater === null ? null : new Date(highWater - FILTER_POLL_OVERLAP_MS).toISOString();
     let newest = highWater;
-    let sawRows = false;
-    for (let offset = 0; ; offset += FILTER_PAGE_SIZE) {
+    // Keyset paging on (created_at, id), as the build pages by id, not offsets.
+    // An account deleted between two pages would shift an offset past a row,
+    // and once the high-water mark moved on, no later poll would read it: a
+    // taken name answering "free" until the next build. The id breaks ties, so
+    // a batch inserted in one transaction (one created_at) still pages.
+    let after: { createdAt: string; id: string } | null = null;
+    for (;;) {
       let page = admin
         .from('profiles')
-        .select('username, created_at')
+        .select('id, username, created_at')
         .order('created_at')
         .order('id')
-        .range(offset, offset + FILTER_PAGE_SIZE - 1);
+        .limit(FILTER_PAGE_SIZE);
       if (since !== null) page = page.gte('created_at', since);
+      if (after !== null) {
+        // Quoted: a timestamp holds `:` and `.`, which PostgREST's filter
+        // grammar reserves.
+        const at = `"${after.createdAt}"`;
+        page = page.or(`created_at.gt.${at},and(created_at.eq.${at},id.gt.${after.id})`);
+      }
       const { data, error } = await page;
       if (error) throw new Error(`poll failed: ${error.message}`);
       const rows = (data ?? []) as Row[];
       for (const row of rows) {
-        if (typeof row.username === 'string' && current.add(key(row.username))) sawRows = true;
+        // Counted per name rather than once at the end, so a name from an
+        // early page is still saved when a later page fails.
+        if (typeof row.username === 'string' && current.add(key(row.username))) revision++;
         const at = timestamp(row.created_at);
         if (at !== null && (newest === null || at > newest)) newest = at;
       }
       if (rows.length < FILTER_PAGE_SIZE) break;
+      const last = rows[rows.length - 1];
+      after = { createdAt: String(last.created_at), id: String(last.id) };
     }
-    if (sawRows || newest !== highWater) revision++;
+    if (newest !== highWater) revision++;
     highWater = newest;
     refreshedAt = now();
   }

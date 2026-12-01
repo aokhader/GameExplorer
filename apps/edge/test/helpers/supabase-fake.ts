@@ -18,6 +18,7 @@
 //
 // Every executed delete and deleteUser is appended to `ops` (e.g.
 // 'delete:user_blocks', 'auth.deleteUser') so tests can assert ordering.
+// `failOn(table, ...kinds)` makes those queries answer with an error.
 import type { AdminClient, AnonClient } from '../../src/services/supabase';
 
 export type Row = Record<string, unknown>;
@@ -69,6 +70,8 @@ function parseTerm(term: string): Filter {
   throw new Error(`supabase-fake: unsupported or() operator "${op}" in "${term}"`);
 }
 
+type QueryKind = 'select' | 'insert' | 'upsert' | 'update' | 'delete';
+
 export interface SupabaseFakeOptions {
   /** Unique column sets per table; a duplicate insert answers 23505. */
   unique?: Record<string, string[][]>;
@@ -89,6 +92,8 @@ export function createSupabaseFake(options: SupabaseFakeOptions = {}) {
   };
   const ops: string[] = [];
   const failDeleteOn = new Set<string>();
+  /** Table → the query kinds that answer with an error there. */
+  const failOn = new Map<string, Set<QueryKind>>();
   let deleteUserError: SupaError = null;
   let nextSerial = 1;
   /** Auth users: id → email. */
@@ -99,7 +104,7 @@ export function createSupabaseFake(options: SupabaseFakeOptions = {}) {
 
   function from(table: string) {
     const rows = tables[table] ?? (tables[table] = []);
-    let kind: 'select' | 'insert' | 'upsert' | 'update' | 'delete' = 'select';
+    let kind: QueryKind = 'select';
     let payload: Row[] = [];
     let values: Row = {};
     let onConflict: string[] = [];
@@ -130,6 +135,9 @@ export function createSupabaseFake(options: SupabaseFakeOptions = {}) {
     }
 
     function exec(): { data: unknown; error: SupaError; count?: number | null } {
+      if (failOn.get(table)?.has(kind)) {
+        return { data: null, count: null, error: { message: `simulated ${kind} failure on ${table}` } };
+      }
       switch (kind) {
         case 'select': {
           let data = [...matches()];
@@ -342,6 +350,12 @@ export function createSupabaseFake(options: SupabaseFakeOptions = {}) {
     failDeleteOn(table: string) {
       failDeleteOn.add(table);
     },
+    /** Make every query of these kinds on a table resolve with an error. */
+    failOn(table: string, ...kinds: QueryKind[]) {
+      const set = failOn.get(table) ?? new Set<QueryKind>();
+      for (const k of kinds) set.add(k);
+      failOn.set(table, set);
+    },
     /** Make `auth.admin.deleteUser` resolve with this error. */
     setDeleteUserError(err: SupaError) {
       deleteUserError = err;
@@ -350,6 +364,7 @@ export function createSupabaseFake(options: SupabaseFakeOptions = {}) {
       for (const t of Object.values(tables)) t.length = 0;
       ops.length = 0;
       failDeleteOn.clear();
+      failOn.clear();
       deleteUserError = null;
       users.clear();
       passwords.clear();

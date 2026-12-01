@@ -75,8 +75,8 @@ export function fakeSupabase(profiles: ProfileRow[] = []): SupabaseHttpFake {
   const fake: SupabaseHttpFake = {
     profiles,
     requests: [],
-    pageReads: () => fake.requests.filter((r) => r.includes('select=id%2Cusername')).length,
-    pollReads: () => fake.requests.filter((r) => r.includes('select=username%2Ccreated_at')).length,
+    pageReads: () => fake.requests.filter((r) => /select=id%2Cusername(&|$)/.test(r)).length,
+    pollReads: () => fake.requests.filter((r) => r.includes('select=id%2Cusername%2Ccreated_at')).length,
     restore: () => spy.mockRestore(),
   };
   const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -98,6 +98,17 @@ export function fakeSupabase(profiles: ProfileRow[] = []): SupabaseHttpFake {
       if (id?.startsWith('gt.')) rows = rows.filter((r) => r.id > id.slice(3));
       const created = p.get('created_at');
       if (created?.startsWith('gte.')) rows = rows.filter((r) => Date.parse(r.created_at) >= Date.parse(created.slice(4)));
+      // The poll's keyset, and only that: after (created_at, id).
+      const or = p.get('or');
+      if (or !== null) {
+        const m = /^\(created_at\.gt\."([^"]+)",and\(created_at\.eq\."\1",id\.gt\.([^)]+)\)\)$/.exec(or);
+        if (!m) throw new Error(`fakeSupabase: unexpected or=${or}`);
+        const at = Date.parse(m[1]);
+        rows = rows.filter((r) => {
+          const t = Date.parse(r.created_at);
+          return t > at || (t === at && r.id > m[2]);
+        });
+      }
       const total = rows.length;
       rows = orderBy(rows, p.get('order'));
       const offset = Number(p.get('offset') ?? 0);

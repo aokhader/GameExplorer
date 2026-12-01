@@ -29,8 +29,10 @@ export interface LimiterPort {
 /** Revocation of a deleted account's tokens (PlayerSession Durable Object, GX-16). */
 export interface SessionPort {
   isRevoked(userId: string): Promise<boolean>;
-  revoke(userId: string): Promise<void>;
-  lift(userId: string): Promise<void>;
+  /** Returns the revocation's id, for `lift`. */
+  revoke(userId: string): Promise<string>;
+  /** Undoes that one revocation; any other for the same user stays. */
+  lift(userId: string, revocation: string): Promise<void>;
 }
 
 /** Username availability and claims (UsernameFilter Durable Object). */
@@ -119,7 +121,7 @@ export const depsFromEnv: DepsFactory = (env) => {
     sessions: {
       isRevoked: (userId) => viaObject('PlayerSession.isRevoked', () => session(userId).isRevoked()),
       revoke: (userId) => viaObject('PlayerSession.revoke', () => session(userId).revoke()),
-      lift: (userId) => viaObject('PlayerSession.lift', () => session(userId).lift()),
+      lift: (userId, revocation) => viaObject('PlayerSession.lift', () => session(userId).lift(revocation)),
     },
     usernames: {
       // A username check that cannot run answers "unavailable", which the route
@@ -143,7 +145,7 @@ export const depsFromEnv: DepsFactory = (env) => {
     },
     auth: createAuthService({ admin, anon: () => supabase().anon, log: logger }),
     friends: createFriendsService({ client: admin }),
-    blocks: createBlockService({ client: admin, log: logger }),
+    blocks: createBlockService({ client: admin }),
     accounts: createAccountService({ client: admin, log: logger }),
     games: noGames,
     presence: noPresence,

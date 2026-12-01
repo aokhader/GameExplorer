@@ -147,12 +147,20 @@ export function createPersistenceService({ client, log, now = Date.now }: Persis
     async upsertRating(userId: string, gameType: GameType, newRating: number, outcome: GameOutcome): Promise<void> {
       const admin = client();
       if (!admin) return;
-      const { data } = await admin
+      const { data, error: readError } = await admin
         .from('user_ratings')
         .select('*')
         .eq('user_id', userId)
         .eq('game_type', gameType)
         .single();
+
+      // PGRST116 is "no row": a first game, which starts from the defaults
+      // below. Any other error is a failed read, and starting from the defaults
+      // then would overwrite the player's real counters and peak.
+      if (readError && readError.code !== 'PGRST116') {
+        log.error(`Failed to read rating for ${userId}/${gameType}:`, readError);
+        return;
+      }
 
       const stamp = new Date(now()).toISOString();
       const current: RatingRow = (data as RatingRow | null) ?? {

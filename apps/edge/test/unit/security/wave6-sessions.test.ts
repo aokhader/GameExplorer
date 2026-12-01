@@ -13,6 +13,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { REAUTH_REQUIRED } from '@gameexplorer/shared/auth';
 import { signedInAt } from '../../../src/http/auth';
+import { LIFT_ATTEMPTS } from '../../../src/routes/users';
 import { createHarness, type Harness } from '../../helpers/app';
 
 const U = {
@@ -95,6 +96,68 @@ describe('GX-16 · a deleted account is shut out at once', () => {
     h.supabase.failDeleteOn('games');
     expect((await api('/users/me', await freshSignIn(U.retry), 'DELETE')).status).toBe(500);
     expect((await api('/users/friends', await plain(U.retry))).status).toBe(200);
+  });
+
+  it('a failed deletion lifts only its own revocation, never an overlapping one', async () => {
+    // A second DELETE /me for the same account revokes while this one runs.
+    // When this one fails, the other deletion must still be covered.
+    let overlapping = '';
+    const raced = await createHarness((base) => ({
+      accounts: {
+        async deleteAccount(userId) {
+          overlapping = await base.sessions.revoke(userId);
+          return { ok: false, reason: 'failed' };
+        },
+      },
+    }));
+    const res = await raced.call('DELETE', '/api/users/me', {
+      token: await raced.signer.sign(U.retry, { signedInAgo: 30 }),
+    });
+    expect(res.status).toBe(500);
+    expect(await raced.deps.sessions.isRevoked(U.retry)).toBe(true);
+
+    await raced.deps.sessions.lift(U.retry, overlapping);
+    expect(await raced.deps.sessions.isRevoked(U.retry)).toBe(false);
+  });
+
+  it('tries a failing lift again, so a passing fault does not lock the user out', async () => {
+    let lifts = 0;
+    const flaky = await createHarness((base) => ({
+      sessions: {
+        ...base.sessions,
+        async lift(userId, revocation) {
+          if (++lifts < LIFT_ATTEMPTS) throw new Error('PlayerSession.lift failed');
+          return base.sessions.lift(userId, revocation);
+        },
+      },
+    }));
+    flaky.supabase.failDeleteOn('games');
+    const res = await flaky.call('DELETE', '/api/users/me', {
+      token: await flaky.signer.sign(U.retry, { signedInAgo: 30 }),
+    });
+    expect(res.status).toBe(500);
+    expect(lifts).toBe(LIFT_ATTEMPTS);
+    expect((await flaky.call('GET', '/api/users/friends', { token: await flaky.signer.sign(U.retry) })).status).toBe(200);
+  });
+
+  it('gives up after a bounded number of lifts, says so, and still answers', async () => {
+    let lifts = 0;
+    const broken = await createHarness((base) => ({
+      sessions: {
+        ...base.sessions,
+        async lift() {
+          lifts++;
+          throw new Error('PlayerSession.lift failed');
+        },
+      },
+    }));
+    broken.supabase.failDeleteOn('games');
+    const res = await broken.call('DELETE', '/api/users/me', {
+      token: await broken.signer.sign(U.retry, { signedInAgo: 30 }),
+    });
+    expect(res.status).toBe(500);
+    expect(lifts).toBe(LIFT_ATTEMPTS);
+    expect(broken.log.error).toHaveBeenCalledWith(expect.stringContaining('could not be lifted'), expect.any(Error));
   });
 
   it('deletes nothing when the revocation cannot be recorded', async () => {
