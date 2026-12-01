@@ -1,0 +1,107 @@
+// One global object: `USERNAME_FILTER.idFromName('global')`.
+//
+// It answers the sign-up form's "is this name free?" and runs username claims,
+// because both need the profanity matcher and the Bloom filter, and neither
+// fits the Worker's 10 ms CPU budget (plan, risks). The Worker only routes.
+//
+// The filter lives in memory and in this object's storage (one row, about
+// 12 KiB at today's size), so an eviction costs one poll of new sign-ups, not a
+// rebuild. Upkeep has no timer: a check that finds the filter a poll interval
+// old refreshes it in the background and is answered meanwhile (by the
+// database if the filter is stale). A quiet site therefore makes no database
+// calls at all. The production cron calls `nightly` once a day: a Supabase
+// keep-alive and a full rebuild.
+import { DurableObject } from 'cloudflare:workers';
+import type { Env } from '../env';
+import { supabaseFromEnv } from '../services/supabase';
+import { createUsernameService, type AvailabilityResult, type ClaimResult } from '../services/username';
+import { createUsernameFilter, type FilterSnapshot } from '../services/usernameFilter';
+import { logger, setLogLevel } from '../util/logger';
+
+const SNAPSHOT = 'filter';
+
+export interface NightlyResult {
+  /** A head count on `profiles`, so the free Supabase project never idles into a pause. */
+  keepAlive: 'ok' | 'failed' | 'skipped';
+  profiles: number | null;
+  /** Names in the filter after the rebuild. */
+  filterSize: number | null;
+}
+
+export class UsernameFilter extends DurableObject<Env> {
+  private readonly filter: ReturnType<typeof createUsernameFilter>;
+  private readonly usernames: ReturnType<typeof createUsernameService>;
+  /** The filter revision last written to storage. */
+  private savedRevision = 0;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    setLogLevel(env.LOG_LEVEL);
+    const client = () => supabaseFromEnv(env).admin;
+    this.filter = createUsernameFilter({
+      client,
+      enabled: () => env.USERNAME_FILTER_MODE !== 'off',
+      log: logger,
+    });
+    this.usernames = createUsernameService({ client, filter: this.filter, log: logger });
+    void ctx.blockConcurrencyWhile(async () => {
+      const snapshot = await ctx.storage.get<FilterSnapshot>(SNAPSHOT);
+      if (snapshot && this.filter.restore(snapshot)) this.savedRevision = this.filter.revision;
+    });
+  }
+
+  /** GET /api/auth/username-available. */
+  async check(name: string, fresh: boolean): Promise<AvailabilityResult> {
+    if (this.filter.upkeepDue()) this.ctx.waitUntil(this.upkeep());
+    const result = await this.usernames.checkAvailability(name, { fresh });
+    this.filter.logStatsIfDue();
+    return result;
+  }
+
+  /** POST /api/auth/username. */
+  async claim(userId: string, name: string): Promise<ClaimResult> {
+    const result = await this.usernames.claim(userId, name);
+    await this.save();
+    return result;
+  }
+
+  /** One refresh now: a build if none exists or one is due, otherwise a poll. */
+  async upkeep(): Promise<void> {
+    try {
+      await this.filter.tick();
+      await this.save();
+    } catch (err) {
+      logger.error('Username filter upkeep failed:', err);
+    }
+  }
+
+  /** The daily cron (src/scheduled.ts): keep Supabase awake, then rebuild. */
+  async nightly(): Promise<NightlyResult> {
+    const admin = supabaseFromEnv(this.env).admin;
+    let keepAlive: NightlyResult['keepAlive'] = 'skipped';
+    let profiles: number | null = null;
+    if (admin) {
+      const { count, error } = await admin.from('profiles').select('id', { count: 'exact', head: true });
+      if (error) {
+        keepAlive = 'failed';
+        logger.warn(`Supabase keep-alive failed: ${error.message}`);
+      } else {
+        keepAlive = 'ok';
+        profiles = count ?? 0;
+      }
+    }
+    await this.filter.rebuild();
+    await this.save();
+    return { keepAlive, profiles, filterSize: this.filter.snapshot()?.bloom.distinct ?? null };
+  }
+
+  /** Writes the filter only when it changed: rows written are the binding quota. */
+  private async save(): Promise<void> {
+    const revision = this.filter.revision;
+    if (revision === this.savedRevision) return;
+    const snapshot = this.filter.snapshot();
+    if (!snapshot) return;
+    await this.ctx.storage.put(SNAPSHOT, snapshot);
+    this.savedRevision = revision;
+  }
+}
