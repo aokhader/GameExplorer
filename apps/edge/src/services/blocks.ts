@@ -43,6 +43,21 @@ export function createBlockService({ client }: BlockServiceOptions) {
     throw new Error(`user blocks: ${what} failed: ${error.message}`);
   }
 
+  /**
+   * The rows of a block lookup, or a throw: an empty answer from a failed query
+   * would read as "no blocks". A 200 is the only success. postgrest-js turns an
+   * EMPTY 404 into a 204 with neither data nor error (PR #19), which must not
+   * pass as an empty list.
+   */
+  function lookupRows<T>(
+    what: string,
+    res: { data: unknown; error: { message: string } | null; status: number },
+  ): T[] {
+    if (res.error) fail(what, res.error);
+    if (res.status !== 200 || !Array.isArray(res.data)) fail(what, { message: `HTTP ${res.status} with no rows` });
+    return res.data as T[];
+  }
+
   return {
     /** Every userId in a block relationship with `userId`, either direction. */
     async getBlockedUserIds(userId: string): Promise<string[]> {
@@ -51,19 +66,22 @@ export function createBlockService({ client }: BlockServiceOptions) {
         admin.from('user_blocks').select('blocked_id').eq('blocker_id', userId),
         admin.from('user_blocks').select('blocker_id').eq('blocked_id', userId),
       ]);
-      // An empty answer from a failed query would read as "no blocks".
-      if (outgoing.error) fail('outgoing lookup', outgoing.error);
-      if (incoming.error) fail('incoming lookup', incoming.error);
       const ids = new Set<string>();
-      for (const r of (outgoing.data ?? []) as Array<{ blocked_id: string }>) ids.add(r.blocked_id);
-      for (const r of (incoming.data ?? []) as Array<{ blocker_id: string }>) ids.add(r.blocker_id);
+      for (const r of lookupRows<{ blocked_id: string }>('outgoing lookup', outgoing)) ids.add(r.blocked_id);
+      for (const r of lookupRows<{ blocker_id: string }>('incoming lookup', incoming)) ids.add(r.blocker_id);
       return [...ids];
     },
 
-    /** True if a block exists between the two users in either direction. Throws if it cannot tell. */
+    /**
+     * True if a block exists between the two users in either direction. Throws
+     * if it cannot tell. UUIDs compare by value: the schemas accept upper case,
+     * and Postgres answers in lower case, so a raw `includes` let an upper-cased
+     * id past a block.
+     */
     async isBlockedBetween(a: string, b: string): Promise<boolean> {
       const ids = await this.getBlockedUserIds(a);
-      return ids.includes(b);
+      const other = b.toLowerCase();
+      return ids.some((id) => id.toLowerCase() === other);
     },
 
     async block(blockerId: string, blockedId: string, blockedUsername?: string): Promise<void> {

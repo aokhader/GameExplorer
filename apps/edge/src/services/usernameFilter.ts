@@ -237,6 +237,9 @@ export function createUsernameFilter(options: UsernameFilterOptions) {
       failures++;
       const wait = Math.min(FILTER_POLL_MS * 2 ** (failures - 1), FILTER_MAX_BACKOFF_MS);
       retryAt = now() + wait;
+      // A forced build is the daily cron's: its caller reports the failure, so
+      // the run shows as failed rather than as done with a stale filter.
+      if (force) throw err;
       // Once, then quiet: a database outage would otherwise log on every upkeep.
       if (failures === 1) {
         log.warn(
@@ -269,7 +272,7 @@ export function createUsernameFilter(options: UsernameFilterOptions) {
   return {
     tick: () => tick(false),
 
-    /** Build now, whatever the filter's age. The daily cron's entry point. */
+    /** Build now, whatever the filter's age. The daily cron's entry point. Rejects if the build fails. */
     rebuild: () => tick(true),
 
     /**

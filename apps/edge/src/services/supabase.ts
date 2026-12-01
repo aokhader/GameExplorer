@@ -9,6 +9,7 @@
 // with the same surface. Nothing here throws for an HTTP failure: each call
 // resolves with `{ data, error }`, as supabase-js does.
 import { PostgrestClient } from '@supabase/postgrest-js';
+import { logger } from '../util/logger';
 
 type Rest = PostgrestClient;
 
@@ -47,8 +48,18 @@ export interface AnonClient {
 
 export type Fetch = typeof fetch;
 
-/** Called through a closure: a bare `fetch` reference throws "Illegal invocation" on Workers. */
-const defaultFetch: Fetch = (input, init) => fetch(input, init);
+/**
+ * Every request here carries a key in `apikey` (and a password grant carries
+ * the password in its body), so none follows a redirect. Fetch drops
+ * Authorization on a cross-origin redirect but not `apikey`, and a 307/308
+ * resends the body. With `manual` a redirect comes back as the 3xx itself,
+ * which every caller already treats as a failure. (Workers has no `error`
+ * mode.) Supabase does not redirect these endpoints, so nothing legitimate is
+ * lost.
+ *
+ * Called through a closure: a bare `fetch` reference throws "Illegal invocation" on Workers.
+ */
+const defaultFetch: Fetch = (input, init) => fetch(input, { ...init, redirect: 'manual' });
 
 const API_VERSION = '2024-01-01';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -160,13 +171,35 @@ export function createAnonClient(url: string, anonKey: string, fetchImpl: Fetch 
 }
 
 export interface SupabaseClients {
-  /** Null without SUPABASE_URL and SUPABASE_SECRET_KEY. */
+  /** Null without an https SUPABASE_URL and SUPABASE_SECRET_KEY. */
   admin: AdminClient | null;
-  /** Null without SUPABASE_URL and SUPABASE_ANON_KEY. */
+  /** Null without an https SUPABASE_URL and SUPABASE_ANON_KEY. */
   anon: AnonClient | null;
 }
 
 let cached: { signature: string; clients: SupabaseClients } | null = null;
+
+/** Hosts a plain-http SUPABASE_URL may name: a local Supabase (`supabase start`) on this machine. */
+const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+/**
+ * SUPABASE_URL if keys may be sent to it: https, or http to this machine only.
+ * Anything else is no URL at all, so no client is built and every route that
+ * needs one answers 503: a key sent over plain http has leaked on the first
+ * hop, whatever redirect follows.
+ */
+export function credentialedUrl(raw: string | undefined): string {
+  if (!raw) return '';
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return '';
+  }
+  if (parsed.protocol === 'https:') return raw;
+  if (parsed.protocol === 'http:' && LOOPBACK.has(parsed.hostname)) return raw;
+  return '';
+}
 
 /** One pair of clients per isolate, rebuilt only if the configuration changes. */
 export function supabaseFromEnv(env: {
@@ -174,9 +207,11 @@ export function supabaseFromEnv(env: {
   SUPABASE_SECRET_KEY?: string;
   SUPABASE_ANON_KEY?: string;
 }): SupabaseClients {
-  const url = env.SUPABASE_URL ?? '';
-  const signature = `${url}\n${env.SUPABASE_SECRET_KEY ?? ''}\n${env.SUPABASE_ANON_KEY ?? ''}`;
+  const signature = `${env.SUPABASE_URL ?? ''}\n${env.SUPABASE_SECRET_KEY ?? ''}\n${env.SUPABASE_ANON_KEY ?? ''}`;
   if (cached?.signature === signature) return cached.clients;
+  const url = credentialedUrl(env.SUPABASE_URL);
+  // Once per configuration: the services then report "not configured" per request.
+  if (env.SUPABASE_URL && !url) logger.error('SUPABASE_URL is not an https URL; no Supabase client was built');
   const clients: SupabaseClients = {
     admin: url && env.SUPABASE_SECRET_KEY ? createAdminClient(url, env.SUPABASE_SECRET_KEY) : null,
     anon: url && env.SUPABASE_ANON_KEY ? createAnonClient(url, env.SUPABASE_ANON_KEY) : null,

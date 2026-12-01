@@ -25,6 +25,8 @@ const state = {
   /** Whether a password grant was attempted at all. */
   signInCalls: [] as { email: string; password: string }[],
   anonAvailable: true,
+  /** When set, every password grant fails with this, whatever the password. */
+  grantError: null as { status?: number; message: string } | null,
 };
 
 const admin = {
@@ -63,6 +65,7 @@ const anon: AnonClient = {
   auth: {
     signInWithPassword: ({ email, password }) => {
       state.signInCalls.push({ email, password });
+      if (state.grantError) return Promise.resolve({ data: { session: null }, error: state.grantError });
       return Promise.resolve(
         state.passwords[email] === password
           ? { data: { session: { access_token: 'at', refresh_token: 'rt' } }, error: null }
@@ -91,6 +94,7 @@ describe('authService.loginWithIdentifier', () => {
     state.rpcMissing = false;
     state.signInCalls = [];
     state.anonAvailable = true;
+    state.grantError = null;
     resetUsernameLookup();
   });
 
@@ -207,6 +211,39 @@ describe('authService.loginWithIdentifier', () => {
 
     expect(result).toEqual({ ok: false, reason: 'unavailable' });
     expect(state.signInCalls).toEqual([]);
+  });
+
+  it.each([
+    ['unreachable', 0],
+    ['a gateway 503', 503],
+    ['a 500', 500],
+  ])('reports unavailable for an email sign-in when Supabase Auth is %s', async (_label, status) => {
+    state.grantError = { status, message: 'upstream failure' };
+    expect(await authService.loginWithIdentifier('aziz@example.com', 'hunter2')).toEqual({
+      ok: false,
+      reason: 'unavailable',
+    });
+  });
+
+  it('still reports invalid for an email sign-in Supabase Auth refused', async () => {
+    state.grantError = { status: 400, message: 'Invalid login credentials' };
+    expect(await authService.loginWithIdentifier('aziz@example.com', 'hunter2')).toEqual({
+      ok: false,
+      reason: 'invalid',
+    });
+  });
+
+  it('reports invalid for a username during an Auth outage, so a 503 never says the name exists', async () => {
+    state.profiles = [{ id: 'user-1' }];
+    state.emails['user-1'] = 'aziz@example.com';
+    state.grantError = { status: 503, message: 'upstream failure' };
+
+    const existing = await authService.loginWithIdentifier('aziz', 'hunter2');
+    state.profiles = [];
+    const missing = await authService.loginWithIdentifier('nobody', 'hunter2');
+
+    expect(existing).toEqual({ ok: false, reason: 'invalid' });
+    expect(existing).toEqual(missing);
   });
 
   it('does not sign in when the profile has no matching auth user', async () => {

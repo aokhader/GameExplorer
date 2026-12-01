@@ -7,7 +7,8 @@
 //   - `updated_at` is NOT NULL with no default (Prisma's @updatedAt filled it in
 //     the client), so every insert and update sets it.
 //   - Responses keep Prisma's camelCase shape (userId, friendId, createdAt,
-//     updatedAt), so the REST contract does not change.
+//     updatedAt) and its millisecond timestamps, so the REST contract does not
+//     change.
 //
 // The `or` filters below are PostgREST filter strings, so every value placed in
 // one must be a UUID: a verified token's subject or a schema-checked id. The
@@ -43,13 +44,16 @@ function filterId(id: string): string {
   return id;
 }
 
+// PostgREST sends Postgres's text (`2026-11-22T10:11:12.123456+00:00`); Prisma
+// sent a Date, which JSON wrote as `2026-11-22T10:11:12.123Z`. toISOString
+// writes Render's form, dropping the microseconds as Prisma did.
 const toFriendship = (r: FriendshipRow): Friendship => ({
   id: r.id,
   userId: r.user_id,
   friendId: r.friend_id,
   status: r.status,
-  createdAt: r.created_at,
-  updatedAt: r.updated_at,
+  createdAt: new Date(r.created_at).toISOString(),
+  updatedAt: new Date(r.updated_at).toISOString(),
 });
 
 /** Rows where `userId` is on either side. */

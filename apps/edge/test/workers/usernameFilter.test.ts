@@ -4,9 +4,10 @@
 // rebuild from the cron.
 import { env } from 'cloudflare:workers';
 import { createExecutionContext, createScheduledController, evictDurableObject, runInDurableObject, waitOnExecutionContext } from 'cloudflare:test';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { UsernameFilter } from '../../src/do/UsernameFilter';
 import worker from '../../src/index';
+import { runNightly } from '../../src/scheduled';
 import { fakeSupabase, freshId, iso, request, type SupabaseHttpFake } from './helpers';
 
 // Each test gets its own object, so its filter starts empty.
@@ -77,9 +78,60 @@ describe('UsernameFilter object', () => {
   it('nightly keeps Supabase awake and rebuilds', async () => {
     supabase = fakeSupabase(profiles());
     const filter = stub('nightly');
-    expect(await filter.nightly()).toEqual({ keepAlive: 'ok', profiles: 2, filterSize: 2 });
+    expect(await filter.nightly()).toEqual({ keepAlive: 'ok', profiles: 2, rebuild: 'ok', filterSize: 2 });
     expect(supabase.requests[0]).toMatch(/^HEAD \/rest\/v1\/profiles\?select=id/);
     expect(supabase.pageReads()).toBe(1);
+  });
+
+  it('a nightly rebuild that fails says so, rather than reporting a stale filter as done', async () => {
+    supabase = fakeSupabase(profiles());
+    supabase.failWhen = (method) => method === 'GET';
+    expect(await stub('nightly-rebuild-fails').nightly()).toMatchObject({ keepAlive: 'ok', rebuild: 'failed' });
+  });
+
+  it('a claim the database committed answers claimed, even when its snapshot save fails', async () => {
+    supabase = fakeSupabase(profiles());
+    const filter = stub('claim-save-fails');
+    await filter.upkeep();
+    const outcome = await runInDurableObject(filter, async (instance: UsernameFilter, state) => {
+      // The claim itself, as the database would commit it: the name joins the filter.
+      const internals = instance as unknown as {
+        usernames: { claim: (userId: string, name: string) => Promise<unknown> };
+        filter: { add: (name: string) => void };
+      };
+      internals.usernames.claim = async (_userId, name) => {
+        internals.filter.add(name);
+        return { ok: true, claimed: true };
+      };
+      const put = vi.spyOn(state.storage, 'put').mockRejectedValue(new Error('storage write failed'));
+      try {
+        return { result: await instance.claim(freshId(), 'new_name'), puts: put.mock.calls.length };
+      } finally {
+        put.mockRestore();
+      }
+    });
+    expect(outcome).toEqual({ result: { ok: true, claimed: true }, puts: 1 });
+  });
+});
+
+describe('the cron fails loudly', () => {
+  it('when the keep-alive fails, even though the rebuild ran', async () => {
+    supabase = fakeSupabase(profiles());
+    // Only the first request, the keep-alive's head count.
+    let first = true;
+    supabase.failWhen = () => {
+      const fail = first;
+      first = false;
+      return fail;
+    };
+    await expect(runNightly(env)).rejects.toThrow('Nightly upkeep: Supabase keep-alive failed');
+    expect(supabase.pageReads()).toBe(1);
+  });
+
+  it('when the rebuild fails', async () => {
+    supabase = fakeSupabase(profiles());
+    supabase.failWhen = (method) => method === 'GET';
+    await expect(runNightly(env)).rejects.toThrow('Nightly upkeep: username filter rebuild failed');
   });
 });
 

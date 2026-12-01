@@ -110,7 +110,10 @@ export function deductAndSwitch(state: ClockState, nextToMove: PlayerColor | nul
   const next: ClockState = {
     ...withRemaining(state, color, left),
     active_color: flagged || nextToMove === null ? color : nextToMove,
-    last_tick_ts: now,
+    // Never earlier than the last tick: a move stamped early charges the mover
+    // nothing (elapsedSince), and must not start the next player's clock in
+    // the past either, which would charge them for time they never had.
+    last_tick_ts: Math.max(now, state.last_tick_ts),
     running:      !flagged && nextToMove !== null,
   };
   return { state: next, clocks: snapshot(next, now), flagged };

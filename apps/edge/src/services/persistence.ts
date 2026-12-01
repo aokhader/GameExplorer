@@ -17,11 +17,14 @@ import { getAdapter } from '@gameexplorer/protocol/adapters';
 import { LIMITS } from '@gameexplorer/shared/limits';
 import { DEFAULT_RATING, clampRating, type GameOutcome } from '@gameexplorer/shared/utils/rating';
 import type { EndReason, GameResult, GameType } from '@gameexplorer/shared/types/socket.types';
-import type { Logger } from '../util/logger';
+import { ServiceUnavailableError } from './errors';
 import type { AdminClient } from './supabase';
 
 /** Shown to an opponent when a player's profile name can't be read. */
 export const FALLBACK_USERNAME = 'Anonymous';
+
+/** Tries a rating write makes when other results keep landing on the same row. */
+export const RATING_WRITE_ATTEMPTS = 3;
 
 interface RatingRow {
   user_id: string;
@@ -62,11 +65,10 @@ function parseState(state: unknown): unknown {
 
 export interface PersistenceServiceOptions {
   client: () => Pick<AdminClient, 'from'> | null;
-  log: Pick<Logger, 'error'>;
   now?: () => number;
 }
 
-export function createPersistenceService({ client, log, now = Date.now }: PersistenceServiceOptions) {
+export function createPersistenceService({ client, now = Date.now }: PersistenceServiceOptions) {
   /** Oldest-first prune beyond LIMITS.GAMES_PER_TYPE per game type — mirrors packages/db, never throws. */
   async function pruneOldGames(userId: string, gameType: GameType): Promise<void> {
     const admin = client();
@@ -144,56 +146,92 @@ export function createPersistenceService({ client, log, now = Date.now }: Persis
       }
     },
 
+    /**
+     * Records one finished game in a player's rating row. Rejects if it could
+     * not: no secret key, a failed read or write, or a row that kept changing.
+     *
+     * The counters are absolute values computed from a read, so two results
+     * for the same row landing together could both read 10 and both write 11
+     * (PR #19). Each write therefore holds only if `games_played`, which every
+     * write moves, is still what was read; a first game's insert holds only if
+     * no row appeared. A write that lost the race reads again and retries.
+     */
     async upsertRating(userId: string, gameType: GameType, newRating: number, outcome: GameOutcome): Promise<void> {
       const admin = client();
-      if (!admin) return;
-      const { data, error: readError } = await admin
-        .from('user_ratings')
-        .select('*')
-        .eq('user_id', userId)
-        .eq('game_type', gameType)
-        .single();
+      if (!admin) throw new ServiceUnavailableError('SUPABASE_SECRET_KEY is not configured');
 
-      // PGRST116 is "no row": a first game, which starts from the defaults
-      // below. Any other error is a failed read, and starting from the defaults
-      // then would overwrite the player's real counters and peak.
-      if (readError && readError.code !== 'PGRST116') {
-        log.error(`Failed to read rating for ${userId}/${gameType}:`, readError);
-        return;
+      for (let attempt = 1; attempt <= RATING_WRITE_ATTEMPTS; attempt++) {
+        const { data, error: readError } = await admin
+          .from('user_ratings')
+          .select('*')
+          .eq('user_id', userId)
+          .eq('game_type', gameType)
+          .maybeSingle();
+        // Starting from the defaults after a failed read would overwrite the
+        // player's real counters and peak.
+        if (readError) throw new Error(`Failed to read rating for ${userId}/${gameType}: ${readError.message}`);
+
+        const stamp = new Date(now()).toISOString();
+        const stored = data as RatingRow | null;
+        const current: RatingRow = stored ?? {
+          user_id: userId,
+          game_type: gameType,
+          rating: DEFAULT_RATING,
+          games_played: 0,
+          wins: 0,
+          losses: 0,
+          draws: 0,
+          peak_rating: DEFAULT_RATING,
+          updated_at: stamp,
+        };
+
+        const updated: RatingRow = {
+          user_id: userId,
+          game_type: gameType,
+          rating: clampRating(newRating),
+          games_played: current.games_played + 1,
+          wins: current.wins + (outcome === 'win' ? 1 : 0),
+          losses: current.losses + (outcome === 'loss' ? 1 : 0),
+          draws: current.draws + (outcome === 'draw' ? 1 : 0),
+          peak_rating: clampRating(Math.max(current.peak_rating, newRating)),
+          updated_at: stamp,
+        };
+
+        if (!stored) {
+          const { error } = await admin.from('user_ratings').insert(updated);
+          if (!error) return;
+          // 23505: another result created the row first. Count on from it.
+          if (error.code !== '23505') {
+            throw new Error(`Failed to create rating for ${userId}/${gameType}: ${error.message}`);
+          }
+          continue;
+        }
+
+        const { data: written, error } = await admin
+          .from('user_ratings')
+          .update(updated)
+          .eq('user_id', userId)
+          .eq('game_type', gameType)
+          .eq('games_played', stored.games_played)
+          .select('user_id');
+        if (error) throw new Error(`Failed to update rating for ${userId}/${gameType}: ${error.message}`);
+        if (Array.isArray(written) && written.length > 0) return;
+        // No row matched: another result moved games_played since the read.
       }
-
-      const stamp = new Date(now()).toISOString();
-      const current: RatingRow = (data as RatingRow | null) ?? {
-        user_id: userId,
-        game_type: gameType,
-        rating: DEFAULT_RATING,
-        games_played: 0,
-        wins: 0,
-        losses: 0,
-        draws: 0,
-        peak_rating: DEFAULT_RATING,
-        updated_at: stamp,
-      };
-
-      const updated: RatingRow = {
-        user_id: userId,
-        game_type: gameType,
-        rating: clampRating(newRating),
-        games_played: current.games_played + 1,
-        wins: current.wins + (outcome === 'win' ? 1 : 0),
-        losses: current.losses + (outcome === 'loss' ? 1 : 0),
-        draws: current.draws + (outcome === 'draw' ? 1 : 0),
-        peak_rating: clampRating(Math.max(current.peak_rating, newRating)),
-        updated_at: stamp,
-      };
-
-      const { error } = await admin.from('user_ratings').upsert(updated, { onConflict: 'user_id,game_type' });
-      if (error) log.error(`Failed to upsert rating for ${userId}/${gameType}:`, error);
+      throw new Error(
+        `Rating for ${userId}/${gameType} changed under every one of ${RATING_WRITE_ATTEMPTS} writes; not recorded`,
+      );
     },
 
     /**
-     * Persists a finished multiplayer game for both players: rating upserts
-     * (rated games only) and one `games` row per player.
+     * Persists a finished multiplayer game for both players: rating writes
+     * (rated games only) and one `games` row per player. Rejects if any of
+     * them was not written, after every write it started has settled.
+     *
+     * Not idempotent: a retry after a partial failure counts a rating twice
+     * and inserts the game rows again. Render logged and carried on instead.
+     * Phase 3's persist outbox must not retry it as it is: it needs a stable
+     * game id to deduplicate on and a single commit (plan, Phase 3).
      */
     async persistGameResult(opts: {
       session: FinishedGame;
@@ -204,7 +242,7 @@ export function createPersistenceService({ client, log, now = Date.now }: Persis
       black: { ratingBefore: number; ratingAfter: number };
     }): Promise<void> {
       const admin = client();
-      if (!admin) return;
+      if (!admin) throw new ServiceUnavailableError('SUPABASE_SECRET_KEY is not configured');
       const { session, result, reason, rated, white, black } = opts;
 
       const moves = getAdapter(session.gameType).serializeMoves(parseState(session.state) as never);
@@ -217,11 +255,15 @@ export function createPersistenceService({ client, log, now = Date.now }: Persis
       ];
 
       if (rated) {
-        await Promise.all(
+        // allSettled, so both players' writes have finished, whatever happened,
+        // before this rejects.
+        const writes = await Promise.allSettled(
           players.map((p) =>
             service.upsertRating(p.id, session.gameType, p.ratings.ratingAfter, outcomeFor(result, p.color)),
           ),
         );
+        const failed = writes.find((w): w is PromiseRejectedResult => w.status === 'rejected');
+        if (failed) throw failed.reason;
       }
 
       const rows = players.map((p) => ({
@@ -237,10 +279,7 @@ export function createPersistenceService({ client, log, now = Date.now }: Persis
       }));
 
       const { error } = await admin.from('games').insert(rows);
-      if (error) {
-        log.error('Failed to save multiplayer game records:', error);
-        return;
-      }
+      if (error) throw new Error(`Failed to save multiplayer game records: ${error.message}`);
 
       await Promise.all(players.map((p) => pruneOldGames(p.id, session.gameType)));
     },

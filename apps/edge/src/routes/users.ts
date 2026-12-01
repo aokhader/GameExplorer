@@ -21,6 +21,14 @@ type Input<K extends keyof typeof S> = z.infer<(typeof S)[K]>;
 /** Tries a failed account deletion makes to lift its revocation. */
 export const LIFT_ATTEMPTS = 3;
 
+/**
+ * A schema-checked UUID in the form Postgres answers with. The schemas accept
+ * upper case, and a raw comparison with the caller's own id (always lower
+ * case) let an upper-cased self through "Cannot friend yourself" and its
+ * siblings.
+ */
+const uuid = (id: string) => id.toLowerCase();
+
 export function userRoutes(): Hono<AppEnv> {
   const router = new Hono<AppEnv>();
 
@@ -33,7 +41,7 @@ export function userRoutes(): Hono<AppEnv> {
   router.post('/friends/request', requireAuth, limit('strict'), validate({ body: S.friendRequestBody }), async (c) => {
     const { friends, blocks, notify, log } = c.get('deps');
     const userId = c.get('userId');
-    const { targetUserId } = validBody<Input<'friendRequestBody'>>(c);
+    const targetUserId = uuid(validBody<Input<'friendRequestBody'>>(c).targetUserId);
     if (userId === targetUserId) return c.json({ error: 'Cannot friend yourself' }, 400);
 
     if (await blocks.isBlockedBetween(userId, targetUserId)) {
@@ -117,7 +125,9 @@ export function userRoutes(): Hono<AppEnv> {
   router.post('/blocks', requireAuth, limit('strict'), validate({ body: S.blockBody }), async (c) => {
     const { blocks } = c.get('deps');
     const userId = c.get('userId');
-    const { targetUserId, targetUsername } = validBody<Input<'blockBody'>>(c);
+    const body = validBody<Input<'blockBody'>>(c);
+    const targetUserId = uuid(body.targetUserId);
+    const { targetUsername } = body;
     if (userId === targetUserId) return c.json({ error: 'Cannot block yourself' }, 400);
 
     if ((await blocks.countBlocked(userId)) >= LIMITS.MAX_BLOCKS) {
@@ -129,7 +139,7 @@ export function userRoutes(): Hono<AppEnv> {
   });
 
   router.delete('/blocks/:targetUserId', requireAuth, validate({ params: S.targetUserParams }), async (c) => {
-    const { targetUserId } = validParams<Input<'targetUserParams'>>(c);
+    const targetUserId = uuid(validParams<Input<'targetUserParams'>>(c).targetUserId);
     await c.get('deps').blocks.unblock(c.get('userId'), targetUserId);
     return c.json({ ok: true });
   });
@@ -138,7 +148,8 @@ export function userRoutes(): Hono<AppEnv> {
   router.post('/reports', requireAuth, limit('strict'), validate({ body: S.reportBody }), async (c) => {
     const userId = c.get('userId');
     // reason is one of REPORT_REASONS; the schema rejected anything else.
-    const { targetUserId, reason, context, gameId } = validBody<Input<'reportBody'>>(c);
+    const { reason, context, gameId, ...body } = validBody<Input<'reportBody'>>(c);
+    const targetUserId = uuid(body.targetUserId);
 
     if (userId === targetUserId) return c.json({ error: 'Cannot report yourself' }, 400);
 

@@ -43,6 +43,22 @@ describe('friends service', () => {
     await expect(friends.findBetween(BOB, ALICE)).resolves.toEqual(accepted);
   });
 
+  it('writes timestamps as Render did (Prisma’s millisecond ISO), not as PostgREST sends them', async () => {
+    const { db, friends } = setup();
+    db.tables.friendships.push({
+      id: 7,
+      user_id: ALICE,
+      friend_id: BOB,
+      status: 'accepted',
+      created_at: '2026-11-22T00:00:00+00:00',
+      updated_at: '2026-11-22T10:11:12.123456+00:00',
+    });
+    expect(await friends.findBetween(ALICE, BOB)).toMatchObject({
+      createdAt: '2026-11-22T00:00:00.000Z',
+      updatedAt: '2026-11-22T10:11:12.123Z',
+    });
+  });
+
   it('lists and counts accepted friendships in either direction and counts only outgoing pending requests', async () => {
     const { friends } = setup();
     const outgoing = await friends.create(ALICE, BOB);

@@ -13,8 +13,17 @@ export async function runNightly(env: Env): Promise<void> {
   setLogLevel(env.LOG_LEVEL);
   try {
     const result = await env.USERNAME_FILTER.get(env.USERNAME_FILTER.idFromName('global')).nightly();
+    // Either half failing is the job failing: the keep-alive exists so the
+    // project never idles into a pause, and a failed rebuild leaves a stale
+    // filter. The object already logged why.
+    const failed = [
+      result.keepAlive === 'failed' && 'Supabase keep-alive',
+      result.rebuild === 'failed' && 'username filter rebuild',
+    ].filter(Boolean);
+    if (failed.length > 0) throw new Error(`Nightly upkeep: ${failed.join(' and ')} failed`);
     logger.info('Nightly upkeep done', result);
-    if (result.keepAlive !== 'ok') logger.warn(`Supabase keep-alive: ${result.keepAlive}`);
+    // Skipped: no SUPABASE_SECRET_KEY, which every route already reports.
+    if (result.keepAlive === 'skipped') logger.warn('Supabase keep-alive: skipped');
   } catch (err) {
     logger.error('Nightly upkeep failed:', err);
     // Rethrown so the invocation shows as failed in the dashboard.

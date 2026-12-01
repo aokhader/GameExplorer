@@ -4,13 +4,13 @@
 // apps/api/src/__tests__/security/wave2-rating-split.test.ts. Its other two
 // describes grep the client source trees and are not about the server, so they
 // stay with apps/api until Phase 10 moves them.
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { RATING_BOUNDS } from '@gameexplorer/shared/utils/rating';
 import { createPersistenceService } from '../../../src/services/persistence';
 import { createSupabaseFake } from '../../helpers/supabase-fake';
 
 const fake = createSupabaseFake();
-const persistenceService = createPersistenceService({ client: () => fake.admin, log: { error: vi.fn() } });
+const persistenceService = createPersistenceService({ client: () => fake.admin });
 
 beforeEach(() => fake.reset());
 

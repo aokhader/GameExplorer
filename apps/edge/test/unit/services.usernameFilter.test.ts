@@ -38,12 +38,32 @@ let onQuery: ((ops: Op[]) => void) | null;
 let clock: number;
 let log: { info: ReturnType<typeof vi.fn>; warn: ReturnType<typeof vi.fn> };
 
+/**
+ * A timestamp in microseconds, as Postgres keeps it. Date.parse stops at
+ * milliseconds, which would make `.000900` and `.000950` one instant and hand
+ * the comparison to the id.
+ */
+function micros(ts: string): bigint {
+  const fraction = /\.(\d+)/.exec(ts)?.[1] ?? '';
+  const wholeSecondMs = Date.parse(ts.replace(/\.\d+/, ''));
+  if (Number.isNaN(wholeSecondMs)) throw new Error(`fake: unreadable timestamp ${ts}`);
+  return BigInt(wholeSecondMs) * 1000n + BigInt(fraction.padEnd(6, '0').slice(0, 6));
+}
+
+const compareTimestamps = (a: string, b: string) => {
+  const [x, y] = [micros(a), micros(b)];
+  return x < y ? -1 : x > y ? 1 : 0;
+};
+
 /** The poll's keyset filter, `created_at.gt."T",and(created_at.eq."T",id.gt.ID)`, and nothing else. */
 function keysetAfter(expr: string): (r: Row) => boolean {
   const m = /^created_at\.gt\."([^"]+)",and\(created_at\.eq\."\1",id\.gt\.([^)]+)\)$/.exec(expr);
   if (!m) throw new Error(`fake: unexpected or() filter ${expr}`);
-  const at = Date.parse(m[1]);
-  return (r) => Date.parse(r.created_at) > at || (Date.parse(r.created_at) === at && r.id > m[2]);
+  const at = m[1];
+  return (r) => {
+    const order = compareTimestamps(r.created_at, at);
+    return order > 0 || (order === 0 && r.id > m[2]);
+  };
 }
 
 function run(ops: Op[], head: boolean) {
@@ -56,7 +76,7 @@ function run(ops: Op[], head: boolean) {
   for (const [name, ...args] of ops) {
     if (name === 'gt') result = result.filter((r) => r[args[0] as keyof Row] > (args[1] as string));
     if (name === 'gte') {
-      result = result.filter((r) => Date.parse(r.created_at) >= Date.parse(args[1] as string));
+      result = result.filter((r) => compareTimestamps(r.created_at, args[1] as string) >= 0);
     }
     if (name === 'or') result = result.filter(keysetAfter(args[0] as string));
     if (name === 'order') {
@@ -68,7 +88,15 @@ function run(ops: Op[], head: boolean) {
   }
   result.sort((a, b) => {
     for (const { column, ascending } of orders) {
-      if (a[column] !== b[column]) return (a[column] < b[column] ? -1 : 1) * (ascending ? 1 : -1);
+      const order =
+        column === 'created_at'
+          ? compareTimestamps(a[column], b[column])
+          : a[column] === b[column]
+            ? 0
+            : a[column] < b[column]
+              ? -1
+              : 1;
+      if (order !== 0) return order * (ascending ? 1 : -1);
     }
     return 0;
   });
@@ -240,6 +268,32 @@ describe('staying fresh', () => {
 
     expect(pollReads()).toHaveLength(3);
     expect(batch.every((r) => filter.check(r.username) === 'maybe-taken')).toBe(true);
+  });
+
+  it('keeps microseconds at a page boundary: a later row with a smaller id is not skipped', async () => {
+    const filter = makeFilter();
+    await filter.tick();
+
+    clock += FILTER_POLL_MS;
+    const at = clock - 10_000;
+    // `.000900` and `.000950`: one millisecond, two instants.
+    const micro = (us: number) => iso(at).replace('Z', `${us}Z`);
+    // Page one is Bob and alice, the filler, and the boundary row last.
+    const filler = Array.from({ length: FILTER_PAGE_SIZE - 3 }, (_, i) => row(100 + i, `filler_${i}`, at - 5_000));
+    const boundary = { ...row(900_000, 'boundary'), created_at: micro(900) };
+    const later = { ...row(50, 'later_smaller_id'), created_at: micro(950) };
+    rows.push(...filler, boundary, later);
+    await filter.tick();
+
+    expect(pollReads()).toHaveLength(2);
+    expect(filter.check('boundary')).toBe('maybe-taken');
+    expect(filter.check('later_smaller_id')).toBe('maybe-taken');
+  });
+
+  it('the fake orders timestamps by their microseconds', () => {
+    expect(micros('2026-10-29T12:00:00.000900Z') < micros('2026-10-29T12:00:00.000950Z')).toBe(true);
+    expect(micros('2026-10-29T12:00:00.000900Z') > micros('2026-10-29T12:00:00.000Z')).toBe(true);
+    expect(micros('2026-10-29T12:00:00.5+00:00')).toBe(micros('2026-10-29T12:00:00.500000Z'));
   });
 
   it('learns a claim at once, which no poll could see', async () => {

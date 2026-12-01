@@ -3,7 +3,7 @@
 // plan's rule, through the real Worker: a limiter that fails is a 503.
 import { env } from 'cloudflare:workers';
 import { createExecutionContext, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RateLimiter } from '../../src/do/RateLimiter';
 import worker from '../../src/index';
 import { fakeSupabase, request, type SupabaseHttpFake } from './helpers';
@@ -31,8 +31,26 @@ describe('RateLimiter object', () => {
     const limiter = stub('test:198.51.100.2');
     await limiter.hit(2, FIFTEEN_MINUTES);
     await evictDurableObject(limiter);
-    await limiter.hit(2, FIFTEEN_MINUTES);
+    // The restored count is 1: the second hit is the last one allowed.
+    expect(await limiter.hit(2, FIFTEEN_MINUTES)).toMatchObject({ allowed: true, remaining: 0 });
     expect(await limiter.hit(2, FIFTEEN_MINUTES)).toMatchObject({ allowed: false });
+  });
+
+  it('a refused hit makes no storage write at all, not even of an equal value', async () => {
+    const limiter = stub('test:198.51.100.4');
+    await limiter.hit(1, FIFTEEN_MINUTES);
+    const writes = await runInDurableObject(limiter, async (instance: RateLimiter, state) => {
+      const put = vi.spyOn(state.storage, 'put');
+      const setAlarm = vi.spyOn(state.storage, 'setAlarm');
+      try {
+        expect(await instance.hit(1, FIFTEEN_MINUTES)).toMatchObject({ allowed: false });
+        return { put: put.mock.calls.length, setAlarm: setAlarm.mock.calls.length };
+      } finally {
+        put.mockRestore();
+        setAlarm.mockRestore();
+      }
+    });
+    expect(writes).toEqual({ put: 0, setAlarm: 0 });
   });
 
   it('stores the window once, writes nothing for a refused hit, and clears itself when the window closes', async () => {

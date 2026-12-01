@@ -2,19 +2,20 @@
 // and game sockets (Phases 3-4) check Origin against the same policy, so REST
 // and realtime must keep agreeing.
 //
-// The problem this solves: CORS_ORIGIN is a single production alias
-// (https://game-explorer-site.vercel.app), but every Vercel *preview*
-// deployment gets its own hostname
-// (https://game-explorer-site-<hash>-<team>.vercel.app). A single exact origin
-// therefore rejects every preview — which is where App Store review testing and
-// pre-release checks happen. So we allow exact matches from CORS_ORIGIN AND, for
-// any *.vercel.app origin named there, that project's preview deployments.
+// Only what the operator names is allowed: the exact origins in CORS_ORIGIN,
+// and anything CORS_ORIGIN_REGEX matches. Unlike Render, a *.vercel.app origin
+// in CORS_ORIGIN no longer lets in every `<project>-<anything>.vercel.app`.
+// Anyone can create a Vercel project whose name starts with ours, and its
+// deployments matched that pattern (PR #19). Previews of this project are
+// allowed only by naming them: an exact origin in CORS_ORIGIN, or a
+// CORS_ORIGIN_REGEX the operator writes, for example one ending in this
+// account's own Vercel scope suffix. A regex is the operator's call on how
+// much it admits; an exact list admits nothing it does not name.
 //
-// Why this is safe: API auth is a Bearer token carried in the Authorization
-// header (and returned in the login response body), never a cookie. CORS does
-// not gate token theft here — a hostile page can't read another origin's
-// localStorage regardless. Restricting to *this project's* preview subdomains
-// (not all of vercel.app) keeps the surface tight without blocking previews.
+// API auth is a Bearer token carried in the Authorization header (and returned
+// in the login response body), never a cookie, so CORS does not gate token
+// theft here; a hostile page can't read another origin's localStorage
+// regardless. The tight list is still the point of having a policy.
 import type { Logger } from '../util/logger';
 
 /** Split "a, b ,c" → ["a","b","c"], dropping blanks. */
@@ -23,11 +24,6 @@ function parseList(value: string | undefined, fallback: string): string[] {
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
-}
-
-/** Escape a string for safe interpolation into a RegExp. */
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 export interface CorsConfig {
@@ -57,17 +53,8 @@ export function createCorsPolicy(config: CorsConfig, log?: Pick<Logger, 'error' 
   const exact = new Set(parseList(config.CORS_ORIGIN, 'http://localhost:3000'));
   const patterns: RegExp[] = [];
 
-  for (const origin of exact) {
-    // Production alias like https://game-explorer-site.vercel.app → allow
-    // https://game-explorer-site-<anything>.vercel.app (preview builds).
-    const match = /^https:\/\/([a-z0-9-]+)\.vercel\.app$/i.exec(origin);
-    if (match) {
-      patterns.push(new RegExp(`^https://${escapeRegExp(match[1])}-[a-z0-9-]+\\.vercel\\.app$`, 'i'));
-    }
-  }
-
-  // Optional explicit escape hatch for anything the derivation above misses
-  // (custom domains, a staging host, etc.).
+  // The one pattern: an explicit choice for what an exact list can't name
+  // (this project's previews, custom domains, a staging host).
   const extra = config.CORS_ORIGIN_REGEX;
   if (extra) {
     try {

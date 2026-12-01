@@ -72,14 +72,39 @@ describe('imports', () => {
     expect(offenders.map(rel)).toEqual([]);
   });
 
+  // `from 'x'`, a bare `import 'x'` and `import('x')`, for any `node:` module
+  // and the bare names of the common ones.
+  const NODE_IMPORT = /(?:\bfrom|\bimport)\s*\(?\s*['"](node:[^'"]+|fs|path|crypto|buffer|events|stream)['"]/;
+
+  it('the Node-import rule catches every form it names, and nothing else', () => {
+    for (const line of [
+      "import crypto from 'node:crypto';",
+      "import { readFileSync } from 'fs';",
+      "import 'node:buffer';",
+      "const m = await import('node:path');",
+    ]) {
+      expect(line).toMatch(NODE_IMPORT);
+    }
+    expect("import { Hono } from 'hono';").not.toMatch(NODE_IMPORT);
+    expect("import { x } from './crypto-helpers';").not.toMatch(NODE_IMPORT);
+  });
+
   it('nothing that needs nodejs_compat', () => {
-    const offenders = sources.filter((f) => /from\s+['"](node:|fs|path|crypto|buffer|events|stream)['"]/.test(code(f)));
+    const offenders = sources.filter((f) => NODE_IMPORT.test(code(f)));
     expect(offenders.map(rel)).toEqual([]);
   });
 
+  /** The module the first import declaration of `source` names, whatever its form. */
+  const firstImport = (source: string) => /^import\s+(?:[^'"]*?\sfrom\s+)?['"]([^'"]+)['"]/m.exec(source)?.[1];
+
+  it('the first-import rule reads the first declaration, with or without bindings', () => {
+    expect(firstImport("import { app } from './app';\nimport './zodConfig';")).toBe('./app');
+    expect(firstImport("import type {\n  Env,\n} from './env';\nimport './zodConfig';")).toBe('./env');
+    expect(firstImport("import './zodConfig';\nimport { app } from './app';")).toBe('./zodConfig');
+  });
+
   it('configures zod jitless as the Worker’s very first import', () => {
-    const firstImport = /^import\s+['"]([^'"]+)['"]/m.exec(code(join(SRC, 'index.ts')));
-    expect(firstImport?.[1]).toBe('./zodConfig');
+    expect(firstImport(code(join(SRC, 'index.ts')))).toBe('./zodConfig');
     expect(code(join(SRC, 'zodConfig.ts'))).toMatch(/z\.config\(\{ jitless: true \}\)/);
   });
 });

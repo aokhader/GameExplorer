@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createAdminClient, createAnonClient, supabaseFromEnv } from '../../src/services/supabase';
 
 const URL = 'https://supabase.example.test';
@@ -87,6 +87,31 @@ describe('Supabase Auth transport', () => {
   });
 });
 
+describe('redirects', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  // The real default fetch, not an injected one: that is where the policy lives.
+  it('no credentialed request follows a redirect: it comes back as the 3xx, a failure', async () => {
+    const redirect = () =>
+      new Response(null, { status: 307, headers: { location: 'https://elsewhere.example.test/steal' } });
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => redirect());
+
+    const anon = createAnonClient(URL, ANON_KEY);
+    await expect(anon.auth.signInWithPassword(credentials)).resolves.toEqual({
+      data: { session: null },
+      error: { status: 307, message: 'HTTP 307' },
+    });
+    const admin = createAdminClient(URL, ADMIN_KEY);
+    await expect(admin.auth.admin.getUserById(USER_ID)).resolves.toMatchObject({ error: { status: 307 } });
+    const rest = await admin.from('profiles').select('id');
+    expect(rest).toMatchObject({ status: 307, data: null });
+    expect(rest.error).not.toBeNull();
+
+    expect(spy).toHaveBeenCalledTimes(3);
+    for (const [, init] of spy.mock.calls) expect(init?.redirect).toBe('manual');
+  });
+});
+
 describe('Supabase client configuration', () => {
   it('returns a failed PostgREST read after one request, even when a retry would succeed', async () => {
     const fetch = vi.fn<typeof globalThis.fetch>()
@@ -111,6 +136,23 @@ describe('Supabase client configuration', () => {
     expect(supabaseFromEnv({ SUPABASE_URL: URL, SUPABASE_SECRET_KEY: ADMIN_KEY }))
       .toMatchObject({ admin: expect.any(Object), anon: null });
   });
+
+  it.each([
+    ['plain http to a remote host', 'http://supabase.example.test'],
+    ['a value that is not a URL', 'supabase.example.test'],
+    ['another scheme', 'ftp://supabase.example.test'],
+  ])('builds no client, so sends no key, for %s', (_label, url) => {
+    expect(supabaseFromEnv({ SUPABASE_URL: url, SUPABASE_SECRET_KEY: ADMIN_KEY, SUPABASE_ANON_KEY: ANON_KEY }))
+      .toEqual({ admin: null, anon: null });
+  });
+
+  it.each(['http://127.0.0.1:54321', 'http://localhost:54321', 'http://[::1]:54321'])(
+    'allows plain http only to this machine (%s, a local Supabase)',
+    (url) => {
+      expect(supabaseFromEnv({ SUPABASE_URL: url, SUPABASE_SECRET_KEY: ADMIN_KEY }))
+        .toMatchObject({ admin: expect.any(Object) });
+    },
+  );
 
   it('reuses clients for the same configuration and replaces them after a key changes', () => {
     const env = { SUPABASE_URL: URL, SUPABASE_SECRET_KEY: ADMIN_KEY, SUPABASE_ANON_KEY: ANON_KEY };

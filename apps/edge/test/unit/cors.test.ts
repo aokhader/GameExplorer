@@ -1,10 +1,12 @@
-// CORS origin policy. The behaviour that matters: exact production origins pass,
-// this project's Vercel preview deployments pass, unrelated origins (including
-// other vercel.app sites) do not, and no-Origin requests are allowed.
+// CORS origin policy. The behaviour that matters: the origins the operator
+// names pass, nothing else does (not even a vercel.app project whose name
+// starts with ours), and no-Origin requests are allowed.
 //
 // Ported from apps/api/src/config/__tests__/cors.test.ts. Render built the
 // policy from process.env at module load, so each case reloaded the module;
-// here it is built from the env it is given.
+// here it is built from the env it is given. Render also let in every
+// `<project>-<anything>.vercel.app` for a vercel.app origin in CORS_ORIGIN;
+// the edge does not (PR #19).
 import { describe, expect, it } from 'vitest';
 import { CORS_MAX_AGE_SECONDS } from '../../src/app';
 import { createCorsPolicy } from '../../src/http/cors';
@@ -18,15 +20,31 @@ describe('isAllowedOrigin', () => {
     expect(createCorsPolicy({ CORS_ORIGIN: PROD }).isAllowedOrigin(PROD)).toBe(true);
   });
 
-  it('allows a Vercel preview deployment of the same project', () => {
-    expect(createCorsPolicy({ CORS_ORIGIN: PROD }).isAllowedOrigin(PREVIEW)).toBe(true);
-  });
-
   it('rejects a different project on vercel.app', () => {
     const { isAllowedOrigin } = createCorsPolicy({ CORS_ORIGIN: PROD });
     expect(isAllowedOrigin('https://someone-elses-app.vercel.app')).toBe(false);
     // Even one that merely starts differently before the dash.
     expect(isAllowedOrigin('https://game-explorer-evil.vercel.app')).toBe(false);
+  });
+
+  it('rejects another account’s project whose name starts with ours', () => {
+    const { isAllowedOrigin } = createCorsPolicy({ CORS_ORIGIN: PROD });
+    // Its preview, and its own production alias: Render let both in.
+    expect(isAllowedOrigin('https://game-explorer-site-evil-123456789-attacker.vercel.app')).toBe(false);
+    expect(isAllowedOrigin('https://game-explorer-site-x.vercel.app')).toBe(false);
+  });
+
+  it('allows a preview of this project only once it is named', () => {
+    expect(createCorsPolicy({ CORS_ORIGIN: PROD }).isAllowedOrigin(PREVIEW)).toBe(false);
+    expect(createCorsPolicy({ CORS_ORIGIN: `${PROD}, ${PREVIEW}` }).isAllowedOrigin(PREVIEW)).toBe(true);
+
+    // Or by a pattern the operator writes, here pinned to this account's scope.
+    const { isAllowedOrigin } = createCorsPolicy({
+      CORS_ORIGIN: PROD,
+      CORS_ORIGIN_REGEX: '^https://game-explorer-site-[a-z0-9]+-abdulazizs-projects-5d72a3ac\\.vercel\\.app$',
+    });
+    expect(isAllowedOrigin(PREVIEW)).toBe(true);
+    expect(isAllowedOrigin('https://game-explorer-site-evil-123456789-attacker.vercel.app')).toBe(false);
   });
 
   it('rejects an unrelated origin', () => {
@@ -37,7 +55,7 @@ describe('isAllowedOrigin', () => {
     const { isAllowedOrigin } = createCorsPolicy({ CORS_ORIGIN: `http://localhost:3000, ${PROD}` });
     expect(isAllowedOrigin('http://localhost:3000')).toBe(true);
     expect(isAllowedOrigin(PROD)).toBe(true);
-    expect(isAllowedOrigin(PREVIEW)).toBe(true);
+    expect(isAllowedOrigin(PREVIEW)).toBe(false);
   });
 
   it('honours an explicit CORS_ORIGIN_REGEX escape hatch', () => {
@@ -89,8 +107,8 @@ describe('the CORS headers the app sends', () => {
 
   it('echoes an allowed origin, with credentials', async () => {
     const h = await createHarness();
-    const r = await h.call('GET', '/health', { headers: { origin: PREVIEW } });
-    expect(r.headers.get('access-control-allow-origin')).toBe(PREVIEW);
+    const r = await h.call('GET', '/health', { headers: { origin: PROD } });
+    expect(r.headers.get('access-control-allow-origin')).toBe(PROD);
     expect(r.headers.get('access-control-allow-credentials')).toBe('true');
   });
 

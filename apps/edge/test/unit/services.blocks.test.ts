@@ -4,6 +4,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createBlockService } from '../../src/services/blocks';
 import { ServiceUnavailableError } from '../../src/services/errors';
+import { createAdminClient } from '../../src/services/supabase';
 import { createHarness } from '../helpers/app';
 import { createSupabaseFake } from '../helpers/supabase-fake';
 
@@ -59,6 +60,52 @@ describe('a failed query throws instead of passing', () => {
       /report cap check failed/,
     );
     expect(fake.tables.user_reports).toEqual([]);
+  });
+});
+
+describe('through the real PostgREST client', () => {
+  // postgrest-js turns an EMPTY 404 into a 204 with neither data nor error.
+  const over = (answer: () => Response) =>
+    createBlockService({
+      client: () => createAdminClient('https://supabase.example.test', 'test-key', async () => answer()),
+    });
+
+  it('an empty 404 makes the block check throw, rather than read as "no block"', async () => {
+    await expect(over(() => new Response('', { status: 404 })).isBlockedBetween(ME, THEM)).rejects.toThrow(
+      /lookup failed: HTTP 204/,
+    );
+  });
+
+  it('an empty 200 is no block', async () => {
+    expect(await over(() => Response.json([])).isBlockedBetween(ME, THEM)).toBe(false);
+  });
+});
+
+describe('ids compare by value, not letter case', () => {
+  it('an upper-cased id is still blocked, in both directions', async () => {
+    fake.tables.user_blocks.push({ blocker_id: THEM, blocked_id: ME });
+    expect(await blocks.isBlockedBetween(ME, THEM.toUpperCase())).toBe(true);
+    expect(await blocks.isBlockedBetween(THEM, ME.toUpperCase())).toBe(true);
+    expect(await blocks.isBlockedBetween(ME, '33333333-3333-4333-8333-333333333333')).toBe(false);
+  });
+
+  it('over HTTP, an upper-cased id gets neither past a block nor past "yourself"', async () => {
+    const h = await createHarness();
+    h.supabase.tables.user_blocks.push({ blocker_id: THEM, blocked_id: ME });
+    const token = await h.signer.sign(ME);
+    const request = (targetUserId: string) =>
+      h.call('POST', '/api/users/friends/request', { token, body: { targetUserId } });
+
+    expect((await request(THEM.toUpperCase())).status).toBe(403);
+    expect(h.supabase.tables.friendships).toEqual([]);
+    expect((await request(ME.toUpperCase())).status).toBe(400);
+    const blockSelf = await h.call('POST', '/api/users/blocks', { token, body: { targetUserId: ME.toUpperCase() } });
+    expect(blockSelf.status).toBe(400);
+    const reportSelf = await h.call('POST', '/api/users/reports', {
+      token,
+      body: { targetUserId: ME.toUpperCase(), reason: 'spam' },
+    });
+    expect(reportSelf.status).toBe(400);
   });
 });
 

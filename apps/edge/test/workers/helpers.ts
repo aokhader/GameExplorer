@@ -49,11 +49,29 @@ export interface SupabaseHttpFake {
   /** Page reads of a filter build (select=id,username). */
   pageReads(): number;
   pollReads(): number;
+  /** Requests this returns true for answer 503, as an outage would. */
+  failWhen: ((method: string, path: string) => boolean) | null;
   restore(): void;
 }
 
 function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
+}
+
+/**
+ * A timestamp in microseconds, as Postgres keeps it. Date.parse stops at
+ * milliseconds, which would make `.000900` and `.000950` one instant.
+ */
+function micros(ts: string): bigint {
+  const fraction = /\.(\d+)/.exec(ts)?.[1] ?? '';
+  const wholeSecondMs = Date.parse(ts.replace(/\.\d+/, ''));
+  if (Number.isNaN(wholeSecondMs)) throw new Error(`fakeSupabase: unreadable timestamp ${ts}`);
+  return BigInt(wholeSecondMs) * 1000n + BigInt(fraction.padEnd(6, '0').slice(0, 6));
+}
+
+function compareTimestamps(a: string, b: string): number {
+  const [x, y] = [micros(a), micros(b)];
+  return x < y ? -1 : x > y ? 1 : 0;
 }
 
 function orderBy(rows: ProfileRow[], order: string | null): ProfileRow[] {
@@ -64,7 +82,9 @@ function orderBy(rows: ProfileRow[], order: string | null): ProfileRow[] {
   });
   return [...rows].sort((a, b) => {
     for (const { col, asc } of keys) {
-      if (a[col] !== b[col]) return (a[col] < b[col] ? -1 : 1) * (asc ? 1 : -1);
+      const order =
+        col === 'created_at' ? compareTimestamps(a[col], b[col]) : a[col] === b[col] ? 0 : a[col] < b[col] ? -1 : 1;
+      if (order !== 0) return order * (asc ? 1 : -1);
     }
     return 0;
   });
@@ -77,6 +97,7 @@ export function fakeSupabase(profiles: ProfileRow[] = []): SupabaseHttpFake {
     requests: [],
     pageReads: () => fake.requests.filter((r) => /select=id%2Cusername(&|$)/.test(r)).length,
     pollReads: () => fake.requests.filter((r) => r.includes('select=id%2Cusername%2Ccreated_at')).length,
+    failWhen: null,
     restore: () => spy.mockRestore(),
   };
   const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -84,6 +105,9 @@ export function fakeSupabase(profiles: ProfileRow[] = []): SupabaseHttpFake {
     const url = new URL(req.url);
     fake.requests.push(`${req.method} ${url.pathname}${url.search}`);
     if (!url.hostname.endsWith('supabase.example.test')) throw new Error(`unexpected fetch to ${url.hostname}`);
+    if (fake.failWhen?.(req.method, `${url.pathname}${url.search}`)) {
+      return json({ message: 'simulated outage' }, 503);
+    }
 
     if (url.pathname === '/rest/v1/rpc/profile_ids_for_username') {
       const { p_name } = (await req.json()) as { p_name: string };
@@ -97,16 +121,15 @@ export function fakeSupabase(profiles: ProfileRow[] = []): SupabaseHttpFake {
       const id = p.get('id');
       if (id?.startsWith('gt.')) rows = rows.filter((r) => r.id > id.slice(3));
       const created = p.get('created_at');
-      if (created?.startsWith('gte.')) rows = rows.filter((r) => Date.parse(r.created_at) >= Date.parse(created.slice(4)));
+      if (created?.startsWith('gte.')) rows = rows.filter((r) => compareTimestamps(r.created_at, created.slice(4)) >= 0);
       // The poll's keyset, and only that: after (created_at, id).
       const or = p.get('or');
       if (or !== null) {
         const m = /^\(created_at\.gt\."([^"]+)",and\(created_at\.eq\."\1",id\.gt\.([^)]+)\)\)$/.exec(or);
         if (!m) throw new Error(`fakeSupabase: unexpected or=${or}`);
-        const at = Date.parse(m[1]);
         rows = rows.filter((r) => {
-          const t = Date.parse(r.created_at);
-          return t > at || (t === at && r.id > m[2]);
+          const order = compareTimestamps(r.created_at, m[1]);
+          return order > 0 || (order === 0 && r.id > m[2]);
         });
       }
       const total = rows.length;

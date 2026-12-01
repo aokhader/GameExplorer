@@ -71,6 +71,8 @@ function parseTerm(term: string): Filter {
 }
 
 type QueryKind = 'select' | 'insert' | 'upsert' | 'update' | 'delete';
+/** What a query resolves with. `status` as PostgREST would send it, for selects and failures. */
+type Result = { data: unknown; error: SupaError; count?: number | null; status?: number };
 
 export interface SupabaseFakeOptions {
   /** Unique column sets per table; a duplicate insert answers 23505. */
@@ -88,6 +90,7 @@ export function createSupabaseFake(options: SupabaseFakeOptions = {}) {
   };
   const unique: Record<string, string[][]> = {
     friendships: [['user_id', 'friend_id']],
+    user_ratings: [['user_id', 'game_type']],
     ...options.unique,
   };
   const ops: string[] = [];
@@ -117,7 +120,7 @@ export function createSupabaseFake(options: SupabaseFakeOptions = {}) {
 
     const matches = () => rows.filter((r) => filters.every((f) => f(r)));
 
-    function shape(data: Row[]): { data: unknown; error: SupaError; count?: number | null } {
+    function shape(data: Row[]): Result {
       if (mode === 'single') {
         return data.length === 1
           ? { data: data[0], error: null }
@@ -134,13 +137,15 @@ export function createSupabaseFake(options: SupabaseFakeOptions = {}) {
       return (unique[table] ?? []).some((cols) => rows.some((r) => r !== row && cols.every((c) => r[c] === row[c])));
     }
 
-    function exec(): { data: unknown; error: SupaError; count?: number | null } {
+    function exec(): Result {
       if (failOn.get(table)?.has(kind)) {
-        return { data: null, count: null, error: { message: `simulated ${kind} failure on ${table}` } };
+        return { data: null, count: null, status: 500, error: { message: `simulated ${kind} failure on ${table}` } };
       }
       switch (kind) {
         case 'select': {
-          let data = [...matches()];
+          // Copies, as PostgREST's JSON is: a caller holding a row it read
+          // must not see a later write land in it.
+          let data = matches().map((r) => ({ ...r }));
           const count = selectOpts?.count ? data.length : null;
           if (orders.length) {
             data.sort((a, b) => {
@@ -153,8 +158,8 @@ export function createSupabaseFake(options: SupabaseFakeOptions = {}) {
             });
           }
           if (slice) data = data.slice(...slice);
-          if (selectOpts?.head) return { data: null, count, error: null };
-          return { ...shape(data), count };
+          if (selectOpts?.head) return { data: null, count, error: null, status: 200 };
+          return { ...shape(data), count, status: 200 };
         }
         case 'insert': {
           const added: Row[] = [];
@@ -170,7 +175,7 @@ export function createSupabaseFake(options: SupabaseFakeOptions = {}) {
             rows.push(row);
             added.push(row);
           }
-          return returning ? shape(added) : { data: null, error: null };
+          return returning ? shape(added.map((r) => ({ ...r }))) : { data: null, error: null };
         }
         case 'upsert': {
           for (const row of payload) {
@@ -183,7 +188,7 @@ export function createSupabaseFake(options: SupabaseFakeOptions = {}) {
         case 'update': {
           const changed = matches();
           for (const r of changed) Object.assign(r, values);
-          return returning ? shape(changed) : { data: null, error: null };
+          return returning ? shape(changed.map((r) => ({ ...r }))) : { data: null, error: null };
         }
         case 'delete': {
           ops.push(`delete:${table}`);
@@ -282,7 +287,7 @@ export function createSupabaseFake(options: SupabaseFakeOptions = {}) {
         mode = 'maybeSingle';
         return chain;
       },
-      then<T>(resolve: (v: { data: unknown; error: SupaError; count?: number | null }) => T, reject?: (e: unknown) => T) {
+      then<T>(resolve: (v: Result) => T, reject?: (e: unknown) => T) {
         try {
           return Promise.resolve(exec()).then(resolve, reject);
         } catch (err) {

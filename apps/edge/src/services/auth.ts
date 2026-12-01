@@ -32,6 +32,11 @@ export interface AuthServiceOptions {
   log: Pick<Logger, 'error'>;
 }
 
+/** A transport failure (0) or a server error: Supabase Auth did not judge the credentials. */
+function isOutage(status: number | undefined): boolean {
+  return status === 0 || (status !== undefined && status >= 500);
+}
+
 /** A username resolved to its account's email, or why it could not be. */
 type Resolved = { email: string } | { refused: 'invalid' | 'unavailable' };
 
@@ -109,6 +114,14 @@ export function createAuthService({ admin: getAdmin, anon: getAnon, log }: AuthS
       const { data, error } = await anon.auth.signInWithPassword({ email, password });
 
       if (error || !data.session) {
+        // Supabase Auth unreachable (status 0) or failing (5xx) is an outage,
+        // not a wrong password, and an email sign-in says so. A username
+        // sign-in does not: only a name that resolved reaches the grant, so a
+        // 503 there would tell the caller that the account exists.
+        if (error && isOutage(error.status) && looksLikeEmail(identifier)) {
+          log.error(`Password grant failed (HTTP ${error.status}): ${error.message}`);
+          return { ok: false, reason: 'unavailable' };
+        }
         // Deliberately not logged with the identifier — failed logins are noisy
         // and the identifier may be an email address.
         return { ok: false, reason: 'invalid' };

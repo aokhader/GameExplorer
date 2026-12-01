@@ -24,6 +24,11 @@ export interface NightlyResult {
   /** A head count on `profiles`, so the free Supabase project never idles into a pause. */
   keepAlive: 'ok' | 'failed' | 'skipped';
   profiles: number | null;
+  /**
+   * The forced build. `ok` also covers a build the filter skipped (switched
+   * off, or no SUPABASE_SECRET_KEY, which `keepAlive: 'skipped'` reports).
+   */
+  rebuild: 'ok' | 'failed';
   /** Names in the filter after the rebuild. */
   filterSize: number | null;
 }
@@ -75,7 +80,12 @@ export class UsernameFilter extends DurableObject<Env> {
     }
   }
 
-  /** The daily cron (src/scheduled.ts): keep Supabase awake, then rebuild. */
+  /**
+   * The daily cron (src/scheduled.ts): keep Supabase awake, then rebuild.
+   * Failures come back as values, and the cron fails the run on them. A
+   * rejection thrown back across RPC was also reported as an unhandled one
+   * (the workers tests, PR #19).
+   */
   async nightly(): Promise<NightlyResult> {
     const admin = supabaseFromEnv(this.env).admin;
     let keepAlive: NightlyResult['keepAlive'] = 'skipped';
@@ -90,18 +100,33 @@ export class UsernameFilter extends DurableObject<Env> {
         profiles = count ?? 0;
       }
     }
-    await this.filter.rebuild();
+    let rebuild: NightlyResult['rebuild'] = 'ok';
+    try {
+      await this.filter.rebuild();
+    } catch (err) {
+      rebuild = 'failed';
+      logger.error('Username filter rebuild failed:', err);
+    }
     await this.save();
-    return { keepAlive, profiles, filterSize: this.filter.snapshot()?.bloom.distinct ?? null };
+    return { keepAlive, profiles, rebuild, filterSize: this.filter.snapshot()?.bloom.distinct ?? null };
   }
 
-  /** Writes the filter only when it changed: rows written are the binding quota. */
+  /**
+   * Writes the filter only when it changed: rows written are the binding quota.
+   * Never throws. The snapshot is a cache of a filter that is already in memory,
+   * and the next save retries it; a claim the database has committed must not
+   * read as failed because its cache write did.
+   */
   private async save(): Promise<void> {
     const revision = this.filter.revision;
     if (revision === this.savedRevision) return;
     const snapshot = this.filter.snapshot();
     if (!snapshot) return;
-    await this.ctx.storage.put(SNAPSHOT, snapshot);
-    this.savedRevision = revision;
+    try {
+      await this.ctx.storage.put(SNAPSHOT, snapshot);
+      this.savedRevision = revision;
+    } catch (err) {
+      logger.error('Username filter snapshot save failed (the next save retries it):', err);
+    }
   }
 }

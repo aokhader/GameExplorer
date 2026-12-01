@@ -35,8 +35,11 @@ describe('murmur3_32', () => {
   });
 
   it('hashes the UTF-8 bytes, as Buffer did', () => {
-    // 'é' is two bytes in UTF-8; hashing UTF-16 code units would differ.
-    expect(murmur3_32('é', 0)).toBe(murmur3_32('é', 0));
+    // 'é' (U+00E9) is the two bytes C3 A9 in UTF-8. 0x10110787 is MurmurHash3
+    // of those bytes with seed 0, from a separate byte-level implementation
+    // checked against the vectors above, and Render's Buffer version agrees.
+    // Hashing the UTF-16 unit instead (E9 00) gives 0x41e915ff.
+    expect(murmur3_32('é', 0)).toBe(0x10110787);
     expect(murmur3_32('é', 0)).not.toBe(murmur3_32('é', 0));
   });
 });

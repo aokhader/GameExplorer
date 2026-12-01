@@ -1,14 +1,14 @@
 // Free-tier caps in the services: game retention, report dedupe, block count.
 // Ported from apps/api/src/services/__tests__/cost-caps.test.ts.
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { LIMITS } from '@gameexplorer/shared/limits';
 import { createBlockService } from '../../src/services/blocks';
-import { createPersistenceService, type FinishedGame } from '../../src/services/persistence';
+import { ServiceUnavailableError } from '../../src/services/errors';
+import { RATING_WRITE_ATTEMPTS, createPersistenceService, type FinishedGame } from '../../src/services/persistence';
 import { createSupabaseFake } from '../helpers/supabase-fake';
 
 const fake = createSupabaseFake();
-const log = { error: vi.fn() };
-const persistenceService = createPersistenceService({ client: () => fake.admin, log });
+const persistenceService = createPersistenceService({ client: () => fake.admin });
 const blockService = createBlockService({ client: () => fake.admin });
 
 beforeEach(() => fake.reset());
@@ -199,11 +199,91 @@ describe('persistenceService.upsertRating', () => {
     expect(fake.tables.user_ratings).toEqual([expect.objectContaining({ games_played: 1, wins: 1 })]);
   });
 
-  it('writes nothing when the read fails, rather than resetting the counters', async () => {
+  it('rejects and writes nothing when the read fails, rather than resetting the counters', async () => {
     fake.tables.user_ratings.push({ ...existing });
     fake.failOn('user_ratings', 'select');
-    await persistenceService.upsertRating('p1', 'chess', 1416, 'win');
+    await expect(persistenceService.upsertRating('p1', 'chess', 1416, 'win')).rejects.toThrow(/Failed to read rating/);
     expect(fake.tables.user_ratings).toEqual([existing]);
-    expect(log.error).toHaveBeenCalledWith(expect.stringContaining('Failed to read rating'), expect.anything());
+  });
+
+  it('rejects when the write fails', async () => {
+    fake.tables.user_ratings.push({ ...existing });
+    fake.failOn('user_ratings', 'update');
+    await expect(persistenceService.upsertRating('p1', 'chess', 1416, 'win')).rejects.toThrow(/Failed to update rating/);
+  });
+
+  it('rejects without the secret key', async () => {
+    const keyless = createPersistenceService({ client: () => null });
+    await expect(keyless.upsertRating('p1', 'chess', 1416, 'win')).rejects.toBeInstanceOf(ServiceUnavailableError);
+  });
+
+  it('counts two results that land together, whichever writes first', async () => {
+    fake.tables.user_ratings.push({ ...existing });
+    // Both read 40 games before either writes.
+    await Promise.all([
+      persistenceService.upsertRating('p1', 'chess', 1416, 'win'),
+      persistenceService.upsertRating('p1', 'chess', 1400, 'loss'),
+    ]);
+    expect(fake.tables.user_ratings).toEqual([
+      expect.objectContaining({ games_played: 42, wins: 26, losses: 13, draws: 3 }),
+    ]);
+  });
+
+  it('counts two first games that land together: the loser of the insert counts on from the winner', async () => {
+    await Promise.all([
+      persistenceService.upsertRating('p1', 'chess', 1216, 'win'),
+      persistenceService.upsertRating('p1', 'chess', 1200, 'draw'),
+    ]);
+    expect(fake.tables.user_ratings).toEqual([expect.objectContaining({ games_played: 2, wins: 1, draws: 1 })]);
+  });
+
+  it(`gives up after ${RATING_WRITE_ATTEMPTS} writes that each lost the race`, async () => {
+    fake.tables.user_ratings.push({ ...existing });
+    // Another writer moves games_played between every read and write.
+    const busy = {
+      from: (table: string) => {
+        const query = fake.admin.from(table);
+        const update = query.update.bind(query);
+        query.update = (values: Record<string, unknown>) => {
+          const row = fake.tables.user_ratings[0];
+          row.games_played = (row.games_played as number) + 1;
+          return update(values);
+        };
+        return query;
+      },
+    };
+    const racing = createPersistenceService({ client: () => busy as unknown as typeof fake.admin });
+    await expect(racing.upsertRating('p1', 'chess', 1416, 'win')).rejects.toThrow(/changed under every one of 3 writes/);
+    expect(fake.tables.user_ratings[0]).toMatchObject({ games_played: 40 + RATING_WRITE_ATTEMPTS, wins: 25 });
+  });
+});
+
+describe('persistenceService.persistGameResult rejects when a write fails', () => {
+  const game = {
+    session: session(),
+    result: 'white_wins' as const,
+    reason: 'checkmate' as const,
+    white: { ratingBefore: 1200, ratingAfter: 1216 },
+    black: { ratingBefore: 1200, ratingAfter: 1184 },
+  };
+
+  it('a rating that was not written, and the game rows are not saved', async () => {
+    fake.failOn('user_ratings', 'insert');
+    await expect(persistenceService.persistGameResult({ ...game, rated: true })).rejects.toThrow(
+      /Failed to create rating/,
+    );
+    expect(fake.tables.games).toEqual([]);
+  });
+
+  it('game rows that were not saved', async () => {
+    fake.failOn('games', 'insert');
+    await expect(persistenceService.persistGameResult({ ...game, rated: false })).rejects.toThrow(
+      /Failed to save multiplayer game records/,
+    );
+  });
+
+  it('without the secret key', async () => {
+    const keyless = createPersistenceService({ client: () => null });
+    await expect(keyless.persistGameResult({ ...game, rated: false })).rejects.toBeInstanceOf(ServiceUnavailableError);
   });
 });

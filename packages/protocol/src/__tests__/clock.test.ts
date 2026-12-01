@@ -99,6 +99,15 @@ describe('the pure clock', () => {
     expect(clocks.white_ms).toBe(182_000); // the increment, and nothing more
   });
 
+  it('a move stamped early does not start the next clock in the past', () => {
+    const { state } = deductAndSwitch(running(), 'black', T0 - 5_000);
+    expect(state.last_tick_ts).toBe(T0);
+    // Black has not had the move until now, so has spent nothing.
+    expect(snapshot(state, T0).black_ms).toBe(180_000);
+    expect(snapshot(state, T0 + 1_000).black_ms).toBe(179_000);
+    expect(flagDeadline(state)).toBe(T0 + 180_000);
+  });
+
   it('starting a running clock changes nothing, so a second start gifts no time', () => {
     const clock = running();
     expect(start(clock, T0 + 30_000)).toBe(clock);
