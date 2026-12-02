@@ -51,6 +51,18 @@ describe('UsernameFilter object', () => {
     expect(supabase.requests.length).toBe(before);
   });
 
+  it('a refused name sets off no upkeep; the first name that passes the rules does', async () => {
+    supabase = fakeSupabase(profiles());
+    const filter = stub('refused-no-upkeep');
+    // No filter yet, so upkeep is due: only a name worth looking up may start it.
+    expect(await filter.check('Admin', false)).toMatchObject({ reason: 'reserved' });
+    expect(await filter.check('b*b', false)).toMatchObject({ reason: 'invalid-format' });
+    expect(supabase.requests).toEqual([]);
+
+    await filter.check('nobody_here', false);
+    await vi.waitFor(() => expect(supabase!.pageReads()).toBe(1));
+  });
+
   it('keeps its filter across an eviction: one snapshot row, no rebuild', async () => {
     supabase = fakeSupabase(profiles());
     const filter = stub('eviction');

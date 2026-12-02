@@ -20,6 +20,10 @@ import { logger, setLogLevel } from '../util/logger';
 
 const SNAPSHOT = 'filter';
 
+/** Refused before the filter or the database: only the local rules answer these two reasons. */
+const refusedByRules = (result: AvailabilityResult) =>
+  result.ok && !result.available && (result.reason === 'invalid-format' || result.reason === 'reserved');
+
 export interface NightlyResult {
   /** A head count on `profiles`, so the free Supabase project never idles into a pause. */
   keepAlive: 'ok' | 'failed' | 'skipped';
@@ -55,10 +59,15 @@ export class UsernameFilter extends DurableObject<Env> {
     });
   }
 
-  /** GET /api/auth/username-available. */
+  /**
+   * GET /api/auth/username-available. Upkeep starts only after a name passed
+   * the rules that need no database: this route is public, and a refused name
+   * (bad format, reserved, profane) must not set off a refresh, which can be a
+   * full scan of `profiles` (PR #19).
+   */
   async check(name: string, fresh: boolean): Promise<AvailabilityResult> {
-    if (this.filter.upkeepDue()) this.ctx.waitUntil(this.upkeep());
     const result = await this.usernames.checkAvailability(name, { fresh });
+    if (!refusedByRules(result) && this.filter.upkeepDue()) this.ctx.waitUntil(this.upkeep());
     this.filter.logStatsIfDue();
     return result;
   }

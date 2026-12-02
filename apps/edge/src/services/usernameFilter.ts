@@ -118,7 +118,8 @@ export function createUsernameFilter(options: UsernameFilterOptions) {
   let refreshedAt = 0;
   /** Newest created_at seen, in ms, by the DATABASE's clock. Null for an empty table. */
   let highWater: number | null = null;
-  let busy = false;
+  /** Settles when the refresh in flight ends; null when none is. Never rejects. */
+  let running: Promise<void> | null = null;
   /** Claims made while a build is paging; applied to the new filter at the swap. */
   let pendingAdds: string[] | null = null;
   let failures = 0;
@@ -219,10 +220,16 @@ export function createUsernameFilter(options: UsernameFilterOptions) {
 
   /** One unit of upkeep: build if one is due (or forced), otherwise poll. Never two at once. */
   async function tick(force = false): Promise<void> {
-    if (!options.enabled() || busy || (!force && now() < retryAt)) return;
+    if (!options.enabled()) return;
+    // An ordinary tick skips while another runs. A forced build waits it out
+    // and then builds: skipping let a sign-up check's poll pre-empt the daily
+    // cron's rebuild, which then reported a build that never happened (PR #19).
+    while (force && running) await running;
+    if (running || (!force && now() < retryAt)) return;
     const admin = options.client();
     if (!admin) return;
-    busy = true;
+    let finished!: () => void;
+    running = new Promise<void>((resolve) => (finished = resolve));
     try {
       const current = filter;
       if (force || !current || now() - builtAt >= FILTER_REBUILD_MS || current.size > current.capacity) {
@@ -248,7 +255,8 @@ export function createUsernameFilter(options: UsernameFilterOptions) {
         );
       }
     } finally {
-      busy = false;
+      running = null;
+      finished();
     }
   }
 
@@ -272,7 +280,11 @@ export function createUsernameFilter(options: UsernameFilterOptions) {
   return {
     tick: () => tick(false),
 
-    /** Build now, whatever the filter's age. The daily cron's entry point. Rejects if the build fails. */
+    /**
+     * Build now, whatever the filter's age: after the refresh in flight, if
+     * one is. The daily cron's entry point. Rejects if the build fails; does
+     * nothing while switched off or without a client.
+     */
     rebuild: () => tick(true),
 
     /**
@@ -281,7 +293,7 @@ export function createUsernameFilter(options: UsernameFilterOptions) {
      * off, while a tick runs, and inside a failure backoff.
      */
     upkeepDue(): boolean {
-      if (!options.enabled() || busy || now() < retryAt) return false;
+      if (!options.enabled() || running || now() < retryAt) return false;
       if (!filter) return true;
       return (
         now() - refreshedAt >= FILTER_POLL_MS || now() - builtAt >= FILTER_REBUILD_MS || filter.size > filter.capacity

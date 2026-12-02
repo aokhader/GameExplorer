@@ -8,8 +8,10 @@ import { createAdminClient } from '../../src/services/supabase';
 import { createHarness } from '../helpers/app';
 import { createSupabaseFake } from '../helpers/supabase-fake';
 
-const ME = '11111111-1111-4111-8111-111111111111';
-const THEM = '22222222-2222-4222-8222-222222222222';
+// Hex letters in both, so that upper-casing one really changes it. Stored
+// lower case, as Postgres answers; only the requests below upper-case them.
+const ME = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
+const THEM = 'f0e1d2c3-b4a5-4968-8776-655443322aab';
 
 const fake = createSupabaseFake();
 const blocks = createBlockService({ client: () => fake.admin });
@@ -83,6 +85,7 @@ describe('through the real PostgREST client', () => {
 
 describe('ids compare by value, not letter case', () => {
   it('an upper-cased id is still blocked, in both directions', async () => {
+    expect(THEM.toUpperCase()).not.toBe(THEM); // the fixtures can tell the difference
     fake.tables.user_blocks.push({ blocker_id: THEM, blocked_id: ME });
     expect(await blocks.isBlockedBetween(ME, THEM.toUpperCase())).toBe(true);
     expect(await blocks.isBlockedBetween(THEM, ME.toUpperCase())).toBe(true);

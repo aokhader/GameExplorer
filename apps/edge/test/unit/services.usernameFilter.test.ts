@@ -352,6 +352,35 @@ describe('staying fresh', () => {
     expect(filter.check('bob')).toBe('definitely-free');
   });
 
+  it('a rebuild that arrives during a poll waits for it, then still builds', async () => {
+    const filter = makeFilter();
+    await filter.tick();
+    clock += FILTER_POLL_MS;
+    rows = rows.filter((r) => r.username !== 'Bob');
+    queries = [];
+
+    // A sign-up check's poll is in flight when the daily cron's rebuild comes.
+    const poll = filter.tick();
+    const rebuild = filter.rebuild();
+    await Promise.all([poll, rebuild]);
+
+    expect(pollReads()).toHaveLength(1);
+    expect(pageReads()).toHaveLength(1);
+    expect(filter.check('bob')).toBe('definitely-free');
+  });
+
+  it('a rebuild that waited still rejects when its own build fails', async () => {
+    const filter = makeFilter();
+    await filter.tick();
+    clock += FILTER_POLL_MS;
+
+    const poll = filter.tick();
+    failQueries = true;
+    const rebuild = filter.rebuild();
+    await poll;
+    await expect(rebuild).rejects.toThrow(/failed/);
+  });
+
   it('rebuilds bigger once it holds more names than it was sized for', async () => {
     const filter = makeFilter();
     await filter.tick();
