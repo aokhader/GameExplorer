@@ -142,3 +142,16 @@ describe('security headers', () => {
     });
   });
 });
+
+describe('workspace packages', () => {
+  it('transpiles the protocol package alongside the existing workspace packages', () => {
+    expect(nextConfig.transpilePackages).toEqual(
+      expect.arrayContaining([
+        '@gameexplorer/client',
+        '@gameexplorer/protocol',
+        '@gameexplorer/shared',
+        '@gameexplorer/ui',
+      ]),
+    );
+  });
+});

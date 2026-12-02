@@ -1,0 +1,25 @@
+# Local configuration for `wrangler dev`. Copy to .dev.vars (git ignores it)
+# and fill in. Deployed Workers get these with `wrangler secret put <NAME> --env <name>`.
+#
+# A value holding JSON must be in SINGLE quotes: inside double quotes dotenv
+# keeps the backslashes, and JSON.parse fails (Phase 0 gotcha).
+
+# Supabase project URL (Dashboard -> Project Settings -> Data API).
+SUPABASE_URL=https://your-project-ref.supabase.co
+
+# Supabase secret key, sb_secret_... Bypasses RLS: server-side only.
+SUPABASE_SECRET_KEY=your-supabase-secret-key
+
+# Supabase anon/publishable key, the one the apps embed. Runs the password
+# grant for username sign-in.
+SUPABASE_ANON_KEY=your-supabase-anon-key
+
+# Comma-separated browser origins. A *.vercel.app entry also admits that
+# project's preview deployments.
+CORS_ORIGIN=http://localhost:3000
+
+# Optional extra allow-pattern (custom domains, a staging host).
+# CORS_ORIGIN_REGEX=^https://staging\.example\.com$
+
+# 'off' sends every username check to the database.
+# USERNAME_FILTER_MODE=off

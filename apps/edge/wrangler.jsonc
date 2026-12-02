@@ -1,0 +1,93 @@
+// GameExplorer's edge server: one Worker (Hono) and its Durable Objects.
+// Plan and decisions: project-docs/edge-migration-plan.md (Phase 2 onward).
+//
+// Configuration that is not in this file, per environment (staging, production):
+//   wrangler secret put SUPABASE_URL        --env <name>   the project URL
+//   wrangler secret put SUPABASE_SECRET_KEY --env <name>   sb_secret_... (bypasses RLS)
+//   wrangler secret put SUPABASE_ANON_KEY   --env <name>   the public key, for username sign-in
+//   wrangler secret put CORS_ORIGIN         --env <name>   comma-separated web origins
+//   (optional) CORS_ORIGIN_REGEX
+// Locally they come from .dev.vars (copy .dev.vars.example); git ignores it.
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  // The top level is local development and the tests. Deploys always name an
+  // environment (--env staging | --env production), each its own Worker.
+  "name": "gameexplorer-edge-dev",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  // nodejs_compat stays OFF (Phase 0, Q4): nothing here needs a Node built-in.
+  "compatibility_flags": [],
+  // Shared code is imported by deep path only (`@gameexplorer/shared/<file>`),
+  // built from TypeScript source. The barrel would ship the puzzle and lesson
+  // data and fails the Workers typecheck. vitest.config.ts repeats this alias,
+  // because the test plugin does not apply wrangler's.
+  "alias": {
+    "@gameexplorer/shared": "../../packages/shared/src"
+  },
+  "observability": { "enabled": true, "head_sampling_rate": 1 },
+  "upload_source_maps": true,
+  "dev": { "port": 8787 },
+
+  "durable_objects": {
+    "bindings": [
+      { "name": "RATE_LIMITER", "class_name": "RateLimiter" },
+      { "name": "USERNAME_FILTER", "class_name": "UsernameFilter" },
+      { "name": "PLAYER_SESSION", "class_name": "PlayerSession" }
+    ],
+    // A hibernated object adopts new code on its next message; one still busy
+    // after 15 minutes is reset (its sockets see 1006). Old and new code can
+    // coexist that long, so Worker -> DO calls stay compatible across one version.
+    "code_update_strategy": { "mode": "deferred", "max_delay": 900 }
+  },
+  // Append-only. Phases 3 and 4 add their classes (GameRoom, Matchmaker,
+  // Invite, LiveIndex) as a new tag; never edit a tag that has been deployed.
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["RateLimiter", "UsernameFilter", "PlayerSession"] }
+  ],
+  // The general per-address REST limit. Approximate: each Cloudflare location
+  // counts on its own (Phase 0, Q5). The exact 15-minute limits live in the
+  // RateLimiter Durable Object. src/http/limits.ts names the same numbers.
+  "ratelimits": [
+    { "name": "API_LIMITER", "namespace_id": "1101", "simple": { "limit": 60, "period": 60 } }
+  ],
+  "triggers": { "crons": [] },
+  "vars": { "ENVIRONMENT": "development", "LOG_LEVEL": "debug" },
+
+  "env": {
+    "staging": {
+      "name": "gameexplorer-edge-staging",
+      "durable_objects": {
+        "bindings": [
+          { "name": "RATE_LIMITER", "class_name": "RateLimiter" },
+          { "name": "USERNAME_FILTER", "class_name": "UsernameFilter" },
+          { "name": "PLAYER_SESSION", "class_name": "PlayerSession" }
+        ],
+        "code_update_strategy": { "mode": "deferred", "max_delay": 900 }
+      },
+      "ratelimits": [
+        { "name": "API_LIMITER", "namespace_id": "2101", "simple": { "limit": 60, "period": 60 } }
+      ],
+      // Staging and production share one account's daily quotas, so only
+      // production runs the crons.
+      "triggers": { "crons": [] },
+      "vars": { "ENVIRONMENT": "staging", "LOG_LEVEL": "info" }
+    },
+    "production": {
+      "name": "gameexplorer-edge",
+      "durable_objects": {
+        "bindings": [
+          { "name": "RATE_LIMITER", "class_name": "RateLimiter" },
+          { "name": "USERNAME_FILTER", "class_name": "UsernameFilter" },
+          { "name": "PLAYER_SESSION", "class_name": "PlayerSession" }
+        ],
+        "code_update_strategy": { "mode": "deferred", "max_delay": 900 }
+      },
+      "ratelimits": [
+        { "name": "API_LIMITER", "namespace_id": "3101", "simple": { "limit": 60, "period": 60 } }
+      ],
+      // Daily: Supabase keep-alive and the username filter rebuild (src/scheduled.ts).
+      "triggers": { "crons": ["17 4 * * *"] },
+      "vars": { "ENVIRONMENT": "production", "LOG_LEVEL": "info" }
+    }
+  }
+}

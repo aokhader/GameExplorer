@@ -1,0 +1,9 @@
+{
+  // The `unit` tests run on Node, so they get Node's types alongside the
+  // Workers runtime types the source they import is written against.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["node"]
+  },
+  "include": ["worker-configuration.d.ts", "src/**/*.ts", "test/unit/**/*.ts", "test/helpers/**/*.ts", "vitest.config.ts"]
+}
