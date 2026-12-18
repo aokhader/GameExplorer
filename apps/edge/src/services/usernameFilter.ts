@@ -282,10 +282,17 @@ export function createUsernameFilter(options: UsernameFilterOptions) {
 
     /**
      * Build now, whatever the filter's age: after the refresh in flight, if
-     * one is. The daily cron's entry point. Rejects if the build fails; does
-     * nothing while switched off or without a client.
+     * one is. The daily cron's entry point. Rejects if the build fails. Says
+     * whether it built, so the cron never reports a build that did not happen:
+     * `off` while switched off, `no-client` without a Supabase client.
      */
-    rebuild: () => tick(true),
+    async rebuild(): Promise<'built' | 'off' | 'no-client'> {
+      if (!options.enabled()) return 'off';
+      if (!options.client()) return 'no-client';
+      // With both, a forced tick always builds (after any refresh in flight) or throws.
+      await tick(true);
+      return 'built';
+    },
 
     /**
      * Whether `tick` would do anything now: there is no filter, or the last

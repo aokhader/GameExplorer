@@ -25,14 +25,18 @@ const refusedByRules = (result: AvailabilityResult) =>
   result.ok && !result.available && (result.reason === 'invalid-format' || result.reason === 'reserved');
 
 export interface NightlyResult {
-  /** A head count on `profiles`, so the free Supabase project never idles into a pause. */
+  /**
+   * A head count on `profiles`, so the free Supabase project never idles into a
+   * pause. `skipped` when Supabase is unconfigured (no SUPABASE_URL or
+   * SUPABASE_SECRET_KEY); `failed` when SUPABASE_URL is set but refused.
+   */
   keepAlive: 'ok' | 'failed' | 'skipped';
   profiles: number | null;
   /**
-   * The forced build. `ok` also covers a build the filter skipped (switched
-   * off, or no SUPABASE_SECRET_KEY, which `keepAlive: 'skipped'` reports).
+   * The forced build. `skipped` when the filter is switched off or Supabase is
+   * unconfigured; `failed` when the build fails or SUPABASE_URL is refused.
    */
-  rebuild: 'ok' | 'failed';
+  rebuild: 'ok' | 'failed' | 'skipped';
   /** Names in the filter after the rebuild. */
   filterSize: number | null;
 }
@@ -46,10 +50,11 @@ export class UsernameFilter extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     setLogLevel(env.LOG_LEVEL);
-    const client = () => supabaseFromEnv(env).admin;
+    // `this.env`, the same object `nightly` reads, so a test can swap it.
+    const client = () => supabaseFromEnv(this.env).admin;
     this.filter = createUsernameFilter({
       client,
-      enabled: () => env.USERNAME_FILTER_MODE !== 'off',
+      enabled: () => this.env.USERNAME_FILTER_MODE !== 'off',
       log: logger,
     });
     this.usernames = createUsernameService({ client, filter: this.filter, log: logger });
@@ -96,8 +101,13 @@ export class UsernameFilter extends DurableObject<Env> {
    * (the workers tests, PR #19).
    */
   async nightly(): Promise<NightlyResult> {
-    const admin = supabaseFromEnv(this.env).admin;
-    let keepAlive: NightlyResult['keepAlive'] = 'skipped';
+    const { admin, problem } = supabaseFromEnv(this.env);
+    // A SUPABASE_URL that is set but refused builds no client, like an unset
+    // one. Skipping would pass the run while the project idles towards a pause,
+    // so each half that needs Supabase fails instead. Logged here too: the
+    // once-per-configuration line may be days old in a long-lived isolate.
+    if (problem) logger.error(`Nightly upkeep cannot reach Supabase: SUPABASE_URL ${problem}`);
+    let keepAlive: NightlyResult['keepAlive'] = problem ? 'failed' : 'skipped';
     let profiles: number | null = null;
     if (admin) {
       const { count, error } = await admin.from('profiles').select('id', { count: 'exact', head: true });
@@ -109,9 +119,10 @@ export class UsernameFilter extends DurableObject<Env> {
         profiles = count ?? 0;
       }
     }
-    let rebuild: NightlyResult['rebuild'] = 'ok';
+    let rebuild: NightlyResult['rebuild'];
     try {
-      await this.filter.rebuild();
+      const outcome = await this.filter.rebuild();
+      rebuild = outcome === 'built' ? 'ok' : outcome === 'no-client' && problem ? 'failed' : 'skipped';
     } catch (err) {
       rebuild = 'failed';
       logger.error('Username filter rebuild failed:', err);

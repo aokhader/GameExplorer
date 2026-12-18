@@ -22,7 +22,8 @@ export async function runNightly(env: Env): Promise<void> {
     ].filter(Boolean);
     if (failed.length > 0) throw new Error(`Nightly upkeep: ${failed.join(' and ')} failed`);
     logger.info('Nightly upkeep done', result);
-    // Skipped: no SUPABASE_SECRET_KEY, which every route already reports.
+    // Skipped: no SUPABASE_URL or SUPABASE_SECRET_KEY, which every route already
+    // reports. A SUPABASE_URL that is set but refused fails the run above instead.
     if (result.keepAlive === 'skipped') logger.warn('Supabase keep-alive: skipped');
   } catch (err) {
     logger.error('Nightly upkeep failed:', err);

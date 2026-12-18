@@ -101,6 +101,28 @@ describe('UsernameFilter object', () => {
     expect(await stub('nightly-rebuild-fails').nightly()).toMatchObject({ keepAlive: 'ok', rebuild: 'failed' });
   });
 
+  /** `nightly` with this object's env changed: the object reads `this.env` on every call. */
+  const nightlyWith = (name: string, changes: Record<string, string | undefined>) =>
+    runInDurableObject(stub(name), async (instance: UsernameFilter) => {
+      const internals = instance as unknown as { env: Record<string, unknown> };
+      internals.env = { ...internals.env, ...changes };
+      return instance.nightly();
+    });
+
+  it('a SUPABASE_URL that is set but refused fails both halves, rather than skipping them', async () => {
+    supabase = fakeSupabase(profiles());
+    expect(await nightlyWith('nightly-refused-url', { SUPABASE_URL: 'https://supabase.example.test/rest/v1/' }))
+      .toEqual({ keepAlive: 'failed', profiles: null, rebuild: 'failed', filterSize: null });
+    expect(supabase.requests).toEqual([]);
+  });
+
+  it('with Supabase unconfigured both halves are skipped, and no rebuild is reported as done', async () => {
+    supabase = fakeSupabase(profiles());
+    expect(await nightlyWith('nightly-unconfigured', { SUPABASE_URL: undefined }))
+      .toEqual({ keepAlive: 'skipped', profiles: null, rebuild: 'skipped', filterSize: null });
+    expect(supabase.requests).toEqual([]);
+  });
+
   it('a claim the database committed answers claimed, even when its snapshot save fails', async () => {
     supabase = fakeSupabase(profiles());
     const filter = stub('claim-save-fails');

@@ -346,7 +346,7 @@ describe('staying fresh', () => {
     rows = rows.filter((r) => r.username !== 'Bob');
     queries = [];
 
-    await filter.rebuild();
+    await expect(filter.rebuild()).resolves.toBe('built');
 
     expect(pageReads()).toHaveLength(1);
     expect(filter.check('bob')).toBe('definitely-free');
@@ -434,7 +434,15 @@ describe('when upkeep is due (no timers)', () => {
     const filter = makeFilter(false);
     expect(filter.upkeepDue()).toBe(false);
     await filter.tick();
-    await filter.rebuild();
+    // Says so: the cron must not report a rebuild that never ran.
+    await expect(filter.rebuild()).resolves.toBe('off');
+    expect(queries).toEqual([]);
+    expect(filter.check('bob')).toBe('not-ready');
+  });
+
+  it('a rebuild without a Supabase client builds nothing and says so', async () => {
+    const filter = createUsernameFilter({ client: () => null, enabled: () => true, now: () => clock, log: log as never });
+    await expect(filter.rebuild()).resolves.toBe('no-client');
     expect(queries).toEqual([]);
     expect(filter.check('bob')).toBe('not-ready');
   });
