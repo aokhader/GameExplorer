@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { checkSupabaseUrl, createAdminClient, createAnonClient, supabaseFromEnv } from '../../src/services/supabase';
+import { createAdminClient, createAnonClient, supabaseFromEnv } from '../../src/services/supabase';
+import { checkSupabaseUrl } from '../../src/util/supabaseUrl';
 
 const URL = 'https://supabase.example.test';
 const USER_ID = '11111111-1111-4111-8111-111111111111';

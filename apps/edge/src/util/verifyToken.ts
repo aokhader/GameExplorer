@@ -16,6 +16,8 @@ import {
   type JWTPayload,
   type JWTVerifyGetKey,
 } from 'jose';
+import { logger } from './logger';
+import { checkSupabaseUrl } from './supabaseUrl';
 
 export type TokenVerifier = (token: string) => Promise<JWTPayload>;
 
@@ -32,11 +34,21 @@ export function verifierFor(keys: JWTVerifyGetKey): TokenVerifier {
 let remote: { url: string; keys: JWTVerifyGetKey } | null = null;
 let local: { json: string; keys: JWTVerifyGetKey } | null = null;
 
-/** Supabase's published keys, one cached set per isolate. */
-export function supabaseKeys(supabaseUrl: string): JWTVerifyGetKey {
-  const url = `${supabaseUrl.replace(/\/+$/, '')}/auth/v1/.well-known/jwks.json`;
+/**
+ * Supabase's published keys, one cached set per isolate. Takes the origin
+ * `checkSupabaseUrl` returns, never the raw setting: jose fetches whatever URL
+ * it is given, plain http to any host included.
+ */
+function supabaseKeys(origin: string): JWTVerifyGetKey {
+  const url = `${origin}/auth/v1/.well-known/jwks.json`;
   if (remote?.url !== url) remote = { url, keys: createRemoteJWKSet(new URL(url)) };
   return remote.keys;
+}
+
+function refuse(reason: string): TokenVerifier {
+  return async () => {
+    throw new MisconfiguredError(reason);
+  };
 }
 
 /** A JWKS given as JSON text (tests). */
@@ -55,10 +67,16 @@ export function verifierFromEnv(env: {
   // The test key set is honoured in the test environment only, so a stray
   // TEST_JWKS on a deployed Worker can never replace Supabase's keys.
   if (env.ENVIRONMENT === 'test' && env.TEST_JWKS) return verifierFor(localKeys(env.TEST_JWKS));
-  if (!env.SUPABASE_URL) {
-    return async () => {
-      throw new MisconfiguredError('SUPABASE_URL is not set');
-    };
+  if (!env.SUPABASE_URL) return refuse('SUPABASE_URL is not set');
+  const { url, problem } = checkSupabaseUrl(env.SUPABASE_URL);
+  if (problem) {
+    // Once per isolate: the Worker builds its verifier once (deps.ts). The
+    // Supabase clients log the same problem in their own words when a route
+    // first needs one.
+    logger.error(
+      `SUPABASE_URL ${problem}; set it to the project URL alone, https://<ref>.supabase.co. No token can be checked, so signed-in routes answer 500`,
+    );
+    return refuse(`SUPABASE_URL ${problem}`);
   }
-  return verifierFor(supabaseKeys(env.SUPABASE_URL));
+  return verifierFor(supabaseKeys(url));
 }
