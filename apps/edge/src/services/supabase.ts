@@ -175,6 +175,12 @@ export interface SupabaseClients {
   admin: AdminClient | null;
   /** Null without a usable SUPABASE_URL (see `checkSupabaseUrl`) and SUPABASE_ANON_KEY. */
   anon: AnonClient | null;
+  /**
+   * Why SUPABASE_URL was refused; null when it is usable or unset. A refused URL
+   * is a broken deploy, not an unconfigured one: the cron fails on it rather
+   * than skipping.
+   */
+  problem: string | null;
 }
 
 let cached: { signature: string; clients: SupabaseClients } | null = null;
@@ -213,7 +219,9 @@ export function checkSupabaseUrl(raw: string | undefined): { url: string; proble
   }
   if (parsed.username || parsed.password) return { url: '', problem: 'has a user name or password in it' };
   if (!/^\/*$/.test(parsed.pathname)) return { url: '', problem: 'has a path after the host' };
-  if (parsed.search || parsed.hash) return { url: '', problem: 'has a query or a fragment' };
+  // The serialized URL, not `search`/`hash`: both are '' for a bare `?` or `#`.
+  // Nothing before the query can hold either character by now (no userinfo, no path).
+  if (/[?#]/.test(parsed.href)) return { url: '', problem: 'has a query or a fragment' };
   return { url: parsed.origin, problem: null };
 }
 
@@ -235,6 +243,7 @@ export function supabaseFromEnv(env: {
   const clients: SupabaseClients = {
     admin: url && env.SUPABASE_SECRET_KEY ? createAdminClient(url, env.SUPABASE_SECRET_KEY) : null,
     anon: url && env.SUPABASE_ANON_KEY ? createAnonClient(url, env.SUPABASE_ANON_KEY) : null,
+    problem,
   };
   cached = { signature, clients };
   return clients;

@@ -130,7 +130,7 @@ describe('Supabase client configuration', () => {
 
   it('requires the URL and enables each client only when its corresponding key is present', () => {
     expect(supabaseFromEnv({ SUPABASE_SECRET_KEY: ADMIN_KEY, SUPABASE_ANON_KEY: ANON_KEY }))
-      .toEqual({ admin: null, anon: null });
+      .toEqual({ admin: null, anon: null, problem: null });
     expect(supabaseFromEnv({ SUPABASE_URL: URL, SUPABASE_ANON_KEY: ANON_KEY }))
       .toMatchObject({ admin: null, anon: expect.any(Object) });
     expect(supabaseFromEnv({ SUPABASE_URL: URL, SUPABASE_SECRET_KEY: ADMIN_KEY }))
@@ -143,7 +143,7 @@ describe('Supabase client configuration', () => {
     ['another scheme', 'ftp://supabase.example.test'],
   ])('builds no client, so sends no key, for %s', (_label, url) => {
     expect(supabaseFromEnv({ SUPABASE_URL: url, SUPABASE_SECRET_KEY: ADMIN_KEY, SUPABASE_ANON_KEY: ANON_KEY }))
-      .toEqual({ admin: null, anon: null });
+      .toEqual({ admin: null, anon: null, problem: expect.any(String) });
   });
 
   it.each(['http://127.0.0.1:54321', 'http://localhost:54321', 'http://[::1]:54321'])(
@@ -169,6 +169,9 @@ describe('Supabase client configuration', () => {
     ['the Auth path', `${URL}/auth/v1`, 'has a path after the host'],
     ['a query', `${URL}/?apikey=test-admin-key`, 'has a query or a fragment'],
     ['a fragment', `${URL}#settings`, 'has a query or a fragment'],
+    ['a bare ? (its `search` is empty)', `${URL}/?`, 'has a query or a fragment'],
+    ['a bare ? with no slash', `${URL}?`, 'has a query or a fragment'],
+    ['a bare # (its `hash` is empty)', `${URL}/#`, 'has a query or a fragment'],
     ['a user name and password', 'https://admin:test-password@supabase.example.test', 'has a user name or password in it'],
     ['plain http to a remote host', 'http://supabase.example.test', 'is not an https URL (plain http may only name this machine)'],
     ['a value that is not a URL', 'supabase.example.test', 'is not a URL'],
@@ -188,7 +191,7 @@ describe('Supabase client configuration', () => {
       const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
       const env = { SUPABASE_URL: `${URL}/rest/v1/`, SUPABASE_SECRET_KEY: ADMIN_KEY, SUPABASE_ANON_KEY: ANON_KEY };
 
-      expect(supabaseFromEnv(env)).toEqual({ admin: null, anon: null });
+      expect(supabaseFromEnv(env)).toEqual({ admin: null, anon: null, problem: 'has a path after the host' });
       expect(consoleError).toHaveBeenCalledOnce();
       const line = String(consoleError.mock.calls[0][0]);
       expect(JSON.parse(line)).toEqual({
