@@ -10,7 +10,7 @@
 // live game, the queue and the invite) arrive with the lobby and game sockets
 // in Phases 3 and 4. The revocation itself is the PlayerSession object, faked
 // here and run for real in test/workers/playerSession.test.ts.
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { REAUTH_REQUIRED } from '@gameexplorer/shared/auth';
 import { signedInAt } from '../../../src/http/auth';
 import { LIFT_ATTEMPTS } from '../../../src/routes/users';
@@ -228,6 +228,49 @@ describe('tokens the REST routes refuse', () => {
     const broken = await createHarness(() => ({ verifyToken: verifierFromEnv({ ENVIRONMENT: 'production' }) }));
     const r = await broken.call('GET', '/api/users/friends', { token: await broken.signer.sign(U.other) });
     expect(r).toMatchObject({ status: 500, body: { error: 'Server misconfiguration' } });
+  });
+
+  // The token check applies the same rule as the Supabase clients: a wrong URL
+  // is a server fault, never a bad token, and the signing keys are never read
+  // from it (jose fetches any URL it is given, plain http to any host included).
+  describe('a SUPABASE_URL the edge refuses', () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    it.each([
+      ['the REST URL', 'https://supabase.example.test/rest/v1/', 'has a path after the host'],
+      ['plain http to another host', 'http://supabase.example.test', 'is not an https URL (plain http may only name this machine)'],
+      ['a bare ?', 'https://supabase.example.test?', 'has a query or a fragment'],
+    ])('%s → 500, no keys fetched, and a log line without the value', async (_label, url, problem) => {
+      const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('no network in unit tests'));
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const { verifierFromEnv } = await import('../../../src/util/verifyToken');
+      const broken = await createHarness(() => ({
+        verifyToken: verifierFromEnv({ ENVIRONMENT: 'production', SUPABASE_URL: url }),
+      }));
+
+      const r = await broken.call('GET', '/api/users/friends', { token: await broken.signer.sign(U.other) });
+      expect(r).toMatchObject({ status: 500, body: { error: 'Server misconfiguration' } });
+      expect(fetch).not.toHaveBeenCalled();
+      expect(consoleError).toHaveBeenCalledOnce();
+      const line = String(consoleError.mock.calls[0][0]);
+      expect(JSON.parse(line)).toEqual({
+        level: 'error',
+        message: `SUPABASE_URL ${problem}; set it to the project URL alone, https://<ref>.supabase.co. No token can be checked, so signed-in routes answer 500`,
+      });
+      expect(line).not.toContain('example.test');
+    });
+
+    it('a usable one is read as the bare origin: the keys come from <origin>/auth/v1', async () => {
+      const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+        new Response(h.signer.jwksJson, { headers: { 'content-type': 'application/json' } }),
+      );
+      const { verifierFromEnv } = await import('../../../src/util/verifyToken');
+      const verify = verifierFromEnv({ ENVIRONMENT: 'production', SUPABASE_URL: 'https://keys.example.test//' });
+
+      await expect(verify(await plain(U.other))).resolves.toMatchObject({ sub: U.other });
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(String(fetch.mock.calls[0][0])).toBe('https://keys.example.test/auth/v1/.well-known/jwks.json');
+    });
   });
 
   it('a TEST_JWKS outside the test environment is ignored', async () => {
