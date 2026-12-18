@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createAdminClient, createAnonClient, supabaseFromEnv } from '../../src/services/supabase';
+import { checkSupabaseUrl, createAdminClient, createAnonClient, supabaseFromEnv } from '../../src/services/supabase';
 
 const URL = 'https://supabase.example.test';
 const USER_ID = '11111111-1111-4111-8111-111111111111';
@@ -153,6 +153,66 @@ describe('Supabase client configuration', () => {
         .toMatchObject({ admin: expect.any(Object) });
     },
   );
+
+  it.each([
+    ['the project URL', URL],
+    ['a trailing slash', `${URL}/`],
+    ['several trailing slashes', `${URL}//`],
+    ['an upper-case host', 'https://SUPABASE.example.test'],
+  ])('takes %s as the bare origin', (_label, url) => {
+    expect(checkSupabaseUrl(url)).toEqual({ url: URL, problem: null });
+  });
+
+  it.each([
+    ['the REST path', `${URL}/rest/v1/`, 'has a path after the host'],
+    ['the REST path without its slash', `${URL}/rest/v1`, 'has a path after the host'],
+    ['the Auth path', `${URL}/auth/v1`, 'has a path after the host'],
+    ['a query', `${URL}/?apikey=test-admin-key`, 'has a query or a fragment'],
+    ['a fragment', `${URL}#settings`, 'has a query or a fragment'],
+    ['a user name and password', 'https://admin:test-password@supabase.example.test', 'has a user name or password in it'],
+    ['plain http to a remote host', 'http://supabase.example.test', 'is not an https URL (plain http may only name this machine)'],
+    ['a value that is not a URL', 'supabase.example.test', 'is not a URL'],
+  ])('refuses %s, and says why', (_label, url, problem) => {
+    expect(checkSupabaseUrl(url)).toEqual({ url: '', problem });
+  });
+
+  it('treats a missing URL as not configured, not as wrong', () => {
+    expect(checkSupabaseUrl(undefined)).toEqual({ url: '', problem: null });
+    expect(checkSupabaseUrl('')).toEqual({ url: '', problem: null });
+  });
+
+  describe('a SUPABASE_URL with a path', () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    it('builds no client and logs what to fix, without the value', () => {
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const env = { SUPABASE_URL: `${URL}/rest/v1/`, SUPABASE_SECRET_KEY: ADMIN_KEY, SUPABASE_ANON_KEY: ANON_KEY };
+
+      expect(supabaseFromEnv(env)).toEqual({ admin: null, anon: null });
+      expect(consoleError).toHaveBeenCalledOnce();
+      const line = String(consoleError.mock.calls[0][0]);
+      expect(JSON.parse(line)).toEqual({
+        level: 'error',
+        message:
+          'SUPABASE_URL has a path after the host; set it to the project URL alone, https://<ref>.supabase.co. No Supabase client was built',
+      });
+      expect(line).not.toContain('example.test');
+      expect(line).not.toContain(ADMIN_KEY);
+
+      // Once per configuration, not once per request.
+      supabaseFromEnv({ ...env });
+      expect(consoleError).toHaveBeenCalledOnce();
+    });
+
+    it('sends requests under the bare origin once the slashes are trimmed', async () => {
+      const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json([]));
+      const { admin } = supabaseFromEnv({ SUPABASE_URL: `${URL}//`, SUPABASE_SECRET_KEY: ADMIN_KEY });
+
+      expect(admin).not.toBeNull();
+      await admin?.from('profiles').select('id');
+      expect(String(fetch.mock.calls[0][0])).toBe(`${URL}/rest/v1/profiles?select=id`);
+    });
+  });
 
   it('reuses clients for the same configuration and replaces them after a key changes', () => {
     const env = { SUPABASE_URL: URL, SUPABASE_SECRET_KEY: ADMIN_KEY, SUPABASE_ANON_KEY: ANON_KEY };

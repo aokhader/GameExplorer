@@ -171,9 +171,9 @@ export function createAnonClient(url: string, anonKey: string, fetchImpl: Fetch 
 }
 
 export interface SupabaseClients {
-  /** Null without an https SUPABASE_URL and SUPABASE_SECRET_KEY. */
+  /** Null without a usable SUPABASE_URL (see `checkSupabaseUrl`) and SUPABASE_SECRET_KEY. */
   admin: AdminClient | null;
-  /** Null without an https SUPABASE_URL and SUPABASE_ANON_KEY. */
+  /** Null without a usable SUPABASE_URL (see `checkSupabaseUrl`) and SUPABASE_ANON_KEY. */
   anon: AnonClient | null;
 }
 
@@ -183,22 +183,38 @@ let cached: { signature: string; clients: SupabaseClients } | null = null;
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
 /**
- * SUPABASE_URL if keys may be sent to it: https, or http to this machine only.
- * Anything else is no URL at all, so no client is built and every route that
- * needs one answers 503: a key sent over plain http has leaked on the first
+ * SUPABASE_URL as the base every request is built on, or what is wrong with it.
+ * A wrong one is no URL at all, so no client is built and every route that
+ * needs one answers 503.
+ *
+ * Keys go only to https, or to plain http on this machine (a local Supabase
+ * from `supabase start`): a key sent over plain http has leaked on the first
  * hop, whatever redirect follows.
+ *
+ * And it must be the project URL alone. The clients add `/rest/v1` and
+ * `/auth/v1` themselves, so a pasted `https://<ref>.supabase.co/rest/v1/` sends
+ * every call to `/rest/v1/rest/v1/…`. Supabase answers that with "Invalid path
+ * specified in request URL", each route reports it as `unavailable`, and the
+ * typo reads as an outage (staging, 2026-12-17).
+ *
+ * `problem` names the part that is wrong, never the value.
  */
-export function credentialedUrl(raw: string | undefined): string {
-  if (!raw) return '';
+export function checkSupabaseUrl(raw: string | undefined): { url: string; problem: string | null } {
+  if (!raw) return { url: '', problem: null };
   let parsed: URL;
   try {
     parsed = new URL(raw);
   } catch {
-    return '';
+    return { url: '', problem: 'is not a URL' };
   }
-  if (parsed.protocol === 'https:') return raw;
-  if (parsed.protocol === 'http:' && LOOPBACK.has(parsed.hostname)) return raw;
-  return '';
+  const local = parsed.protocol === 'http:' && LOOPBACK.has(parsed.hostname);
+  if (parsed.protocol !== 'https:' && !local) {
+    return { url: '', problem: 'is not an https URL (plain http may only name this machine)' };
+  }
+  if (parsed.username || parsed.password) return { url: '', problem: 'has a user name or password in it' };
+  if (!/^\/*$/.test(parsed.pathname)) return { url: '', problem: 'has a path after the host' };
+  if (parsed.search || parsed.hash) return { url: '', problem: 'has a query or a fragment' };
+  return { url: parsed.origin, problem: null };
 }
 
 /** One pair of clients per isolate, rebuilt only if the configuration changes. */
@@ -209,9 +225,13 @@ export function supabaseFromEnv(env: {
 }): SupabaseClients {
   const signature = `${env.SUPABASE_URL ?? ''}\n${env.SUPABASE_SECRET_KEY ?? ''}\n${env.SUPABASE_ANON_KEY ?? ''}`;
   if (cached?.signature === signature) return cached.clients;
-  const url = credentialedUrl(env.SUPABASE_URL);
+  const { url, problem } = checkSupabaseUrl(env.SUPABASE_URL);
   // Once per configuration: the services then report "not configured" per request.
-  if (env.SUPABASE_URL && !url) logger.error('SUPABASE_URL is not an https URL; no Supabase client was built');
+  if (problem) {
+    logger.error(
+      `SUPABASE_URL ${problem}; set it to the project URL alone, https://<ref>.supabase.co. No Supabase client was built`,
+    );
+  }
   const clients: SupabaseClients = {
     admin: url && env.SUPABASE_SECRET_KEY ? createAdminClient(url, env.SUPABASE_SECRET_KEY) : null,
     anon: url && env.SUPABASE_ANON_KEY ? createAnonClient(url, env.SUPABASE_ANON_KEY) : null,
