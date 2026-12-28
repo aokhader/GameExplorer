@@ -67,14 +67,25 @@ export const blockService = {
     }
   },
 
-  /** Keeps any already-cached block sets in sync after a block/unblock. */
+  /**
+   * Adds the pair to, or removes it from, both users' cached block sets.
+   *
+   * An add creates a set that is not there. Redis keeps no empty sets, so a
+   * queued user with no blocks looks the same as a user who is not queued;
+   * skipping the missing set let someone be matched with a player who had just
+   * blocked them. For a user who is not queued the entry is harmless: joining
+   * the queue rebuilds the set, and otherwise it expires.
+   */
   async syncCaches(a: string, b: string, add: boolean): Promise<void> {
     try {
       for (const [self, other] of [[a, b], [b, a]] as const) {
         const key = blocksetKey(self);
-        if (!(await redis.exists(key))) continue; // only touch live (queued) caches
-        if (add) await redis.sadd(key, other);
-        else     await redis.srem(key, other);
+        if (add) {
+          await redis.sadd(key, other);
+          await redis.expire(key, BLOCKSET_TTL);
+        } else {
+          await redis.srem(key, other);
+        }
       }
     } catch { /* cache sync is best-effort */ }
   },
@@ -99,6 +110,18 @@ export const blockService = {
       .eq('blocker_id', blockerId)
       .eq('blocked_id', blockedId);
     if (error) { logger.error('unblock failed:', error); return; }
+
+    // The cached sets hold blocks in either direction, so the pair leaves them
+    // only once the other user's own block is gone too. If that cannot be
+    // checked, matchmaking keeps them apart until the next queue join.
+    const { data: reverse, error: reverseError } = await supabaseAdmin
+      .from('user_blocks')
+      .select('blocker_id')
+      .eq('blocker_id', blockedId)
+      .eq('blocked_id', blockerId)
+      .limit(1);
+    if (reverseError || !reverse) { logger.error('unblock reverse check failed:', reverseError); return; }
+    if (reverse.length > 0) return;
     await this.syncCaches(blockerId, blockedId, false);
   },
 
