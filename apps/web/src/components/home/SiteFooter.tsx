@@ -1,6 +1,5 @@
 import Link from 'next/link';
 import type { ReactNode } from 'react';
-import { SUPPORT_EMAIL } from '@/lib/support';
 
 /**
  * The legal and support links, under both Homes — the landing page and the
@@ -19,9 +18,7 @@ export function SiteFooter() {
         <FooterLink href="/privacy">Privacy</FooterLink>
         <FooterLink href="/delete-account">Delete account</FooterLink>
         <FooterLink href="/licenses">Licenses</FooterLink>
-        <a href={`mailto:${SUPPORT_EMAIL}`} className="inline-flex min-h-11 items-center px-2 transition-colors hover:text-fg">
-          Contact
-        </a>
+        <FooterLink href="/support">Support</FooterLink>
       </nav>
       <p className="mt-2">© 2026 GameExplorer</p>
     </footer>
