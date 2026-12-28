@@ -41,10 +41,15 @@ export const blockService = {
     }
   },
 
-  /** True if a block exists between the two users in either direction. */
+  /**
+   * True if a block exists between the two users in either direction. UUIDs
+   * compare by value: the schemas accept upper case, and Postgres answers in
+   * lower case, so a raw `includes` let an upper-cased id past a block.
+   */
   async isBlockedBetween(a: string, b: string): Promise<boolean> {
     const ids = await this.getBlockedUserIds(a);
-    return ids.includes(b);
+    const other = b.toLowerCase();
+    return ids.some(id => id.toLowerCase() === other);
   },
 
   /** Rebuilds the Redis block-set cache for a user (called on queue join). */

@@ -14,6 +14,15 @@ import type { RestSchemas } from '../schemas';
 // these are the shapes the schemas guarantee, not hopes about the client.
 type Input<K extends keyof typeof RestSchemas> = z.infer<(typeof RestSchemas)[K]>;
 
+/**
+ * A schema-checked UUID in the form Postgres answers with. The schemas accept
+ * upper case, and a raw comparison with the caller's own id (always lower
+ * case) let an upper-cased self through "Cannot friend yourself" and its
+ * siblings, an upper-cased blocked user past the block, and an upper-cased
+ * repeat report past the open-report dedupe.
+ */
+const uuid = (id: string) => id.toLowerCase();
+
 /** Accepted friendships a user is part of (either direction). */
 function countFriends(userId: string): Promise<number> {
   return prisma.friendship.count({
@@ -35,7 +44,7 @@ export const userController = {
 
   async sendFriendRequest(req: AuthRequest, res: Response) {
     const userId   = req.userId!;
-    const { targetUserId } = req.body as Input<'friendRequestBody'>;
+    const targetUserId = uuid((req.body as Input<'friendRequestBody'>).targetUserId);
     if (userId === targetUserId) { res.status(400).json({ error: 'Cannot friend yourself' }); return; }
 
     if (await blockService.isBlockedBetween(userId, targetUserId)) {
@@ -136,7 +145,9 @@ export const userController = {
 
   async blockUser(req: AuthRequest, res: Response) {
     const userId = req.userId!;
-    const { targetUserId, targetUsername } = req.body as Input<'blockBody'>;
+    const body = req.body as Input<'blockBody'>;
+    const targetUserId = uuid(body.targetUserId);
+    const { targetUsername } = body;
     if (userId === targetUserId)   { res.status(400).json({ error: 'Cannot block yourself' }); return; }
 
     if (await blockService.countBlocked(userId) >= LIMITS.MAX_BLOCKS) {
@@ -150,7 +161,7 @@ export const userController = {
 
   async unblockUser(req: AuthRequest, res: Response) {
     const userId = req.userId!;
-    const { targetUserId } = req.params as Input<'targetUserParams'>;
+    const targetUserId = uuid((req.params as Input<'targetUserParams'>).targetUserId);
     await blockService.unblock(userId, targetUserId);
     res.json({ ok: true });
   },
@@ -159,7 +170,8 @@ export const userController = {
   async reportUser(req: AuthRequest, res: Response) {
     const userId = req.userId!;
     // reason is one of REPORT_REASONS; the schema rejected anything else.
-    const { targetUserId, reason, context, gameId } = req.body as Input<'reportBody'>;
+    const { reason, context, gameId, ...body } = req.body as Input<'reportBody'>;
+    const targetUserId = uuid(body.targetUserId);
 
     if (userId === targetUserId)     { res.status(400).json({ error: 'Cannot report yourself' }); return; }
 
