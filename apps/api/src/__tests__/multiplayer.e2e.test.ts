@@ -465,6 +465,16 @@ describe('chat', () => {
       expect(m.text).toContain('gg');
     }
   });
+
+  it('masks abusive words for both players, even when brackets split them', async () => {
+    const { a, b, gameId } = await startGame('cf-a', 'cf-b');
+    const msgA = once<any>(a, 'chat_message');
+    const msgB = once<any>(b, 'chat_message');
+    a.emit('send_chat', { gameId, text: 'gg you bitch, fu<>ck off' });
+
+    const [ma, mb] = await Promise.all([msgA, msgB]);
+    for (const m of [ma, mb]) expect(m.text).toBe('gg you ****** **** off');
+  });
 });
 
 // ── Spectating ────────────────────────────────────────────────────────────────

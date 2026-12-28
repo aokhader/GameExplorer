@@ -13,7 +13,7 @@ test('terms and privacy are reachable from the landing footer', async ({ page })
   await page.goto('/');
 
   const footer = page.locator('footer');
-  for (const href of ['/terms', '/privacy', '/delete-account', '/licenses']) {
+  for (const href of ['/terms', '/privacy', '/delete-account', '/licenses', '/support']) {
     await expect(footer.locator(`a[href="${href}"]`)).toBeVisible();
   }
 });
@@ -41,6 +41,33 @@ test('the privacy policy covers chat, which mobile shipped in August 2026', asyn
 
   // Retention had never been stated at all before this pass.
   await expect(page.getByRole('heading', { name: /How long/i })).toBeVisible();
+});
+
+test('the privacy policy says how data is protected', async ({ page }) => {
+  // Google Play requires the policy to describe secure data handling, and it
+  // said nothing about it until December 2026.
+  await page.goto('/privacy');
+  await expect(page.getByRole('heading', { name: 'How we protect it' })).toBeVisible();
+  await expect(page.getByText(/encrypted connection/)).toBeVisible();
+  // The chat filter reads messages on their way through, so the policy says so.
+  await expect(page.getByText(/replaces abusive words with asterisks/)).toBeVisible();
+});
+
+test('the support page gives a real way to make contact, without signing in', async ({ page }) => {
+  // Apple requires a Support URL that leads to one. The address has to be
+  // readable as text too, for anyone with no mail app set up.
+  const response = await page.goto('/support');
+  expect(response?.status()).toBe(200);
+  await expect(page).toHaveURL(/\/support$/);
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Support');
+
+  const email = page.getByRole('main').getByRole('link', { name: 'gameexploreradmin@gmail.com' });
+  await expect(email).toBeVisible();
+  await expect(email).toHaveAttribute('href', /^mailto:gameexploreradmin@gmail\.com/);
+
+  for (const href of ['/delete-account', '/privacy', '/terms']) {
+    await expect(page.getByRole('main').locator(`a[href="${href}"]`)).toBeVisible();
+  }
 });
 
 test('signup states assent to the terms, and links to both documents', async ({ page }) => {

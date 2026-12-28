@@ -41,7 +41,7 @@ Everything else:
 | Watch | `/spectate`, `/spectate/[gameId]` |
 | Account | `/auth/signin`, `/auth/signup`, `/auth/choose-username`, `/profile`, `/settings`, `/delete-account` |
 | Onboarding | `/welcome` |
-| Legal | `/privacy`, `/terms`, `/licenses` |
+| Legal and help | `/privacy`, `/terms`, `/licenses`, `/support` |
 | App links | `/.well-known/assetlinks.json`, `/.well-known/apple-app-site-association` |
 
 `/` and `/home` share one address: once a browser has any play history, a cookie

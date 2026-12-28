@@ -25,7 +25,7 @@ export default function PrivacyPage() {
         <h1 className="text-3xl font-bold mb-2">
           Privacy Policy
         </h1>
-        <p className="text-fg-muted text-sm mb-10">Last updated: September 28, 2026</p>
+        <p className="text-fg-muted text-sm mb-10">Last updated: December 28, 2026</p>
 
         <div className="space-y-8 text-fg-muted leading-relaxed">
           <section>
@@ -66,8 +66,10 @@ export default function PrivacyPage() {
                 chat box and a fixed set of emotes. These are passed straight through the game
                 server to the people in that game and are{' '}
                 <span className="text-fg">never written to our database</span> — once the game is
-                over the messages are gone from our side. Anyone in the game, including spectators,
-                can see them, and the other player&apos;s device may keep its own copy.
+                over the messages are gone from our side. On the way through, the server
+                automatically replaces abusive words with asterisks. Anyone in the game, including
+                spectators, can see what you send, and the other player&apos;s device may keep its
+                own copy.
               </li>
               <li>
                 <span className="text-fg">Safety reports.</span> If you block someone we store that
@@ -145,6 +147,33 @@ export default function PrivacyPage() {
             <p className="mt-3">
               They process this data only to run the service, never for their own purposes. Nothing
               is sold, and nothing is shared with advertisers.
+            </p>
+          </section>
+
+          <section>
+            <h2 className="text-lg font-semibold text-fg mb-2">How we protect it</h2>
+            <ul className="list-disc pl-5 space-y-2">
+              <li>
+                <span className="text-fg">In transit.</span> Everything the website and the apps
+                send or receive travels over an encrypted connection.
+              </li>
+              <li>
+                <span className="text-fg">In storage.</span> Supabase encrypts the database, and
+                keeps passwords only as one-way hashes, so nobody can read yours back, including
+                us.
+              </li>
+              <li>
+                <span className="text-fg">In the apps.</span> The current iOS and Android apps
+                encrypt your saved sign-in, with a key held in your device&apos;s secure storage.
+              </li>
+              <li>
+                <span className="text-fg">Before deletion.</span> Deleting an account asks you to
+                confirm it&apos;s you if you haven&apos;t signed in within the last ten minutes.
+              </li>
+            </ul>
+            <p className="mt-3">
+              No service can promise perfect security. If you find a weakness in ours, please tell
+              us at the address below.
             </p>
           </section>
 

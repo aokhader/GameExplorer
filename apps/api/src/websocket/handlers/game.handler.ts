@@ -5,6 +5,7 @@ import { persistenceService, FALLBACK_USERNAME } from '../../services/persistenc
 import { inviteService, inviteUrl } from '../../services/invite.service';
 import { blockService }        from '../../services/block.service';
 import { matchmakingService }  from '../../services/matchmaking.service';
+import { maskAbusiveLanguage } from '../../services/chatFilter';
 import { onEvent, type SocketFailure } from '../../middleware/validation';
 import { withGameLock }        from '../../services/gameLock';
 
@@ -176,7 +177,8 @@ export function registerGameHandlers(io: SocketIOServer, socket: Socket) {
     if (session.whiteId !== userId && session.blackId !== userId) return;
 
     const username = session.whiteId === userId ? session.whiteUsername : session.blackUsername;
-    const safeText = text.slice(0, 200).replace(/[<>]/g, '');
+    // Masked last: stripping the brackets afterwards would join "fu<>ck" up again.
+    const safeText = maskAbusiveLanguage(text.slice(0, 200).replace(/[<>]/g, ''));
     const msg = { gameId, userId, username, text: safeText, createdAt: new Date().toISOString() };
     io.to(`game:${gameId}`).emit('chat_message', msg);
   });
