@@ -43,6 +43,16 @@ test('the privacy policy covers chat, which mobile shipped in August 2026', asyn
   await expect(page.getByRole('heading', { name: /How long/i })).toBeVisible();
 });
 
+test('the privacy policy says how data is protected', async ({ page }) => {
+  // Google Play requires the policy to describe secure data handling, and it
+  // said nothing about it until December 2026.
+  await page.goto('/privacy');
+  await expect(page.getByRole('heading', { name: 'How we protect it' })).toBeVisible();
+  await expect(page.getByText(/encrypted connection/)).toBeVisible();
+  // The chat filter reads messages on their way through, so the policy says so.
+  await expect(page.getByText(/replaces abusive words with asterisks/)).toBeVisible();
+});
+
 test('the support page gives a real way to make contact, without signing in', async ({ page }) => {
   // Apple requires a Support URL that leads to one. The address has to be
   // readable as text too, for anyone with no mail app set up.
