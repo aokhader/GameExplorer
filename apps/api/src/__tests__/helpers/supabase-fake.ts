@@ -35,8 +35,10 @@ export function createSupabaseFakeModule() {
   };
 
   const ops: string[] = [];
-  // Test hooks: force a table's delete to error, or make deleteUser return an error.
+  // Test hooks: force a table's delete or limited select to error, or make
+  // deleteUser return an error.
   const failDeleteOn = new Set<string>();
+  const failSelectOn = new Set<string>();
   let deleteUserError: SupaError = null;
 
   function from(table: string) {
@@ -58,7 +60,10 @@ export function createSupabaseFakeModule() {
             const data = matches()[0] ?? null;
             return { data, error: data ? null : { code: 'PGRST116', message: 'No rows found' } };
           },
-          async limit(n: number) {
+          async limit(n: number): Promise<{ data: Row[] | null; error: SupaError }> {
+            if (failSelectOn.has(table)) {
+              return { data: null, error: { message: `simulated select failure on ${table}` } };
+            }
             return { data: matches().slice(0, n), error: null };
           },
           // Awaiting the chain directly (no .single()/.order()/.limit()) resolves
@@ -133,6 +138,8 @@ export function createSupabaseFakeModule() {
     __ops: ops,
     /** Test-only: force `.delete()` on a table to resolve with an error. */
     __failDeleteOn(table: string) { failDeleteOn.add(table); },
+    /** Test-only: force `.select()….limit(n)` on a table to resolve with an error. */
+    __failSelectOn(table: string) { failSelectOn.add(table); },
     /** Test-only: make `auth.admin.deleteUser` resolve with this error. */
     __setDeleteUserError(err: SupaError) { deleteUserError = err; },
     /** Test-only: clears all tables + hooks. */
@@ -140,6 +147,7 @@ export function createSupabaseFakeModule() {
       for (const t of Object.values(tables)) t.length = 0;
       ops.length = 0;
       failDeleteOn.clear();
+      failSelectOn.clear();
       deleteUserError = null;
     },
   };
